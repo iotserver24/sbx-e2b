@@ -22,30 +22,40 @@ import { execSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { homedir, platform } from 'node:os'
 
-const FLAVORS = {
-  ubuntu: 'sbx-ssh-15c16g',
-  fedora: 'sbx-ssh-fedora-15c16g',
-  arch: 'sbx-ssh-arch-15c16g',
-}
 const MANAGED_TAG = 'sbx-managed-v1'  // marks sandboxes this CLI owns
-const SSH_KEY_DIR = new URL('./keys/', import.meta.url).pathname
 const TIMEOUT_MS = 15 * 60 * 1000          // auto-pause after 15 min of no activity
 const MAX_TTL_MS = 24 * 60 * 60 * 1000     // e2b Pro cap for a continuous run
 const WATCH_INTERVAL_S = 60                // keep-alive tick
 const WATCH_PID_FILE = '/tmp/sbx-watch.pid'
 
-// ---- flavor from --flavor / SBX_FLAVOR / default --------------------------
-const argv = process.argv.slice(2)
-const flavorIdx = argv.indexOf('--flavor')
-const flavorExplicit = flavorIdx !== -1 || !!process.env.SBX_FLAVOR
-const flavor = (flavorIdx !== -1 ? argv[flavorIdx + 1] : process.env.SBX_FLAVOR) || 'ubuntu'
-if (!FLAVORS[flavor]) {
-  console.error(`unknown flavor '${flavor}' — available: ${Object.keys(FLAVORS).join(', ')}`)
-  process.exit(1)
+// Baked-in flavors (template name mapping). Any other OS works via --os <name>
+// with template `sbx-ssh-<os>-15c16g` — build it with: node build-all.mjs <os>
+const FLAVORS = {
+  ubuntu: 'sbx-ssh-15c16g',
+  fedora: 'sbx-ssh-fedora-15c16g',
+  arch: 'sbx-ssh-arch-15c16g',
 }
-const cmdArgs = flavorIdx !== -1 ? [...argv.slice(0, flavorIdx), ...argv.slice(flavorIdx + 2)] : argv
+const templateFor = (f) => FLAVORS[f] ?? `sbx-ssh-${f}-15c16g`
 
-const TEMPLATE = FLAVORS[flavor]
+// ---- parse args: flavor may be positional (sbx fedora ssh) or --flavor ----
+const argv = process.argv.slice(2)
+const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h'])
+const flavorFlagIdx = argv.indexOf('--flavor')
+let flavor = process.env.SBX_FLAVOR || ''
+let flavorExplicit = flavorFlagIdx !== -1 || !!process.env.SBX_FLAVOR
+let cmdArgs = [...argv]
+if (flavorFlagIdx !== -1) {
+  flavor = argv[flavorFlagIdx + 1] || ''
+  cmdArgs = [...argv.slice(0, flavorFlagIdx), ...argv.slice(flavorFlagIdx + 2)]
+} else if (!flavor && argv.length && !COMMANDS.has(argv[0])) {
+  // positional flavor: sbx fedora ssh  /  sbx fedora:41 ssh
+  flavor = argv[0].split(':')[0]
+  cmdArgs = argv.slice(1)
+  flavorExplicit = true
+}
+if (!flavor) flavor = 'ubuntu'
+
+const TEMPLATE = templateFor(flavor)
 const sbxMetadata = { managed: MANAGED_TAG, flavor }
 
 // Per-user keypair stored in ~/.sbx/keys — synced nowhere, but the PUBLIC key
@@ -225,16 +235,19 @@ async function cmdOff() {
 
 async function cmdList() {
   console.log('flavors:')
-  for (const [name, tpl] of Object.entries(FLAVORS)) {
-    let live = '(no sandbox)'
-    try {
-      const paginator = Sandbox.list({
-        query: { state: ['running', 'paused'], metadata: { managed: MANAGED_TAG, flavor: name }, template: tpl },
-      })
-      const items = await paginator.nextItems()
-      if (items[0]) live = items[0].sandboxId + ' [' + items[0].state + ']'
-    } catch { /* listing failure → treat as absent */ }
-    console.log(`  ${name.padEnd(8)} template=${tpl}  ${live}`)
+  // All sbx-managed sandboxes (any flavor), grouped by flavor.
+  const paginator = Sandbox.list({ query: { state: ['running', 'paused'], metadata: { managed: MANAGED_TAG } } })
+  const items = await paginator.nextItems()
+  const byFlavor = {}
+  for (const s of items) {
+    const f = s.metadata?.flavor ?? '?'
+    byFlavor[f] = s
+  }
+  const names = new Set([...Object.keys(FLAVORS), ...Object.keys(byFlavor)])
+  for (const name of names) {
+    const s = byFlavor[name]
+    const live = s ? `${s.sandboxId} [${s.state}]` : '(no sandbox)'
+    console.log(`  ${name.padEnd(12)} template=${templateFor(name)}  ${live}`)
   }
 }
 
@@ -246,21 +259,18 @@ async function cmdList() {
 async function cmdWatch() {
   console.log(`watch: extending TTL while SSH sessions are open (checking every ${WATCH_INTERVAL_S}s; all flavors)`)
   for (;;) {
-    for (const [name, tpl] of Object.entries(FLAVORS)) {
-      try {
-        const paginator = Sandbox.list({ query: { state: ['running'], metadata: { managed: MANAGED_TAG, flavor: name }, template: tpl } })
-        const items = await paginator.nextItems()
-        const sbx = items[0]
-        if (sbx) {
-          const sessions = sshSessionCount()
-          if (sessions > 0) {
-            await Sandbox.setTimeout(sbx.sandboxId, MAX_TTL_MS)
-          }
-          // sessions === 0: leave the TTL alone so the 15-min auto-pause fires.
+    try {
+      const paginator = Sandbox.list({ query: { state: ['running'], metadata: { managed: MANAGED_TAG } } })
+      const items = await paginator.nextItems()
+      if (items.length) {
+        const sessions = sshSessionCount()
+        if (sessions > 0) {
+          for (const sbx of items) await Sandbox.setTimeout(sbx.sandboxId, MAX_TTL_MS)
         }
-      } catch (e) {
-        console.error(`watch tick failed for ${name}:`, e.message)
+        // sessions === 0: leave the TTL alone so the 15-min auto-pause fires.
       }
+    } catch (e) {
+      console.error('watch tick failed:', e.message)
     }
     await new Promise(r => setTimeout(r, WATCH_INTERVAL_S * 1000))
   }
@@ -274,7 +284,8 @@ The sandbox is tied to your e2b account (API key), not this machine —
 any computer with the same E2B_API_KEY gets the same sandbox back.
 
 usage:
-  sbx [--flavor ubuntu|fedora|arch] <command>
+  sbx [flavor] <command>          # flavor: ubuntu|fedora|arch|debian|alpine|...
+                                  # (default: ubuntu; also --flavor <os>)
 
 commands:
   on        turn the sandbox on (or resume it if paused); auto-starts the keep-alive watcher
@@ -289,8 +300,9 @@ commands:
 
 examples:
   sbx on                    # Ubuntu sandbox
-  sbx --flavor arch ssh     # SSH into the Arch sandbox
-  sbx --flavor fedora off   # kill the Fedora sandbox`)
+  sbx arch ssh              # SSH into the Arch sandbox
+  sbx fedora off            # kill the Fedora sandbox
+  sbx --flavor alpine on    # any OS with a built template (node build-all.mjs alpine)`)
   return 0
 }
 const commands = {

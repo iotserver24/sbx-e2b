@@ -1,36 +1,35 @@
-// Builds any or all sandbox templates in e2b's cloud (no local Docker needed).
+// Builds any supported OS template in e2b's cloud (no local Docker needed).
+//
 // Usage:
-//   node build-all.mjs              # build ubuntu + fedora + arch
-//   node build-all.mjs fedora arch  # build only the named flavors
+//   node build-all.mjs                    # default set: ubuntu fedora arch
+//   node build-all.mjs fedora alpine      # only named flavors
+//   node build-all.mjs debian:bookworm    # with an OS version tag
+//   node build-all.mjs ubuntu --pkg htop jq   # extra packages baked in
+//
 // e2b's API only accepts CPU counts of 1 or an even number, so 16 is the
 // closest size to the requested 15 vCPUs.
 import 'dotenv/config'
 import { Template, defaultBuildLogger } from 'e2b'
-import { template as ubuntu } from './template.mjs'
-import { template as fedora } from './template-fedora.mjs'
-import { template as arch } from './template-arch.mjs'
+import { buildSshTemplate, SUPPORTED_OS } from './template-generic.mjs'
 
-const TEMPLATES = {
-  ubuntu: { mod: ubuntu, name: 'sbx-ssh-15c16g' },
-  fedora: { mod: fedora, name: 'sbx-ssh-fedora-15c16g' },
-  arch: { mod: arch, name: 'sbx-ssh-arch-15c16g' },
-}
+// Template names keep the legacy ids for the original three.
+const NAMES = { ubuntu: 'sbx-ssh-15c16g', fedora: 'sbx-ssh-fedora-15c16g', arch: 'sbx-ssh-arch-15c16g' }
 
-const requested = process.argv.slice(2)
-const unknown = requested.filter((f) => !TEMPLATES[f])
-if (unknown.length) {
-  console.error(`unknown flavor(s): ${unknown.join(', ')} — available: ${Object.keys(TEMPLATES).join(', ')}`)
-  process.exit(1)
-}
-const flavors = requested.length ? requested : Object.keys(TEMPLATES)
+const args = process.argv.slice(2)
+const pkgIdx = args.indexOf('--pkg')
+const extraPkgs = pkgIdx !== -1 ? args.splice(pkgIdx, 2)[1].split(',') : []
+const requested = args.length ? args : ['ubuntu', 'fedora', 'arch']
 
-for (const flavor of flavors) {
-  const { mod, name } = TEMPLATES[flavor]
-  console.log(`building ${flavor} as '${name}' ...`)
-  const info = await Template.build(mod, name, {
+for (const req of requested) {
+  const [os, version] = req.split(':')
+  const name = NAMES[os] ?? `sbx-ssh-${os}${version ? '-' + version : ''}-15c16g`
+  console.log(`building ${os}${version ? ':' + version : ''} as '${name}' ...`)
+  const tpl = buildSshTemplate(os, extraPkgs, version)
+  const info = await Template.build(tpl, name, {
     cpuCount: 16,
     memoryMB: 16384,
     onBuildLogs: defaultBuildLogger(),
   })
-  console.log(`${flavor}: id=${info.templateId} buildId=${info.buildId}`)
+  console.log(`${os}: id=${info.templateId} buildId=${info.buildId}`)
 }
+console.log(`\nsupported OS: ${SUPPORTED_OS.join(', ')} (+ any ':' version tag)`)
