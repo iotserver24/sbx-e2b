@@ -1,2 +1,13 @@
 #!/usr/bin/env bash
-exec node "/home/r3ap3reditz/.local/share/sbx-e2b/sbxctl.mjs" "$@"
+# sbx — e2b sandbox CLI wrapper. Resolves its own symlink so it works from
+# anywhere, on any machine (Linux, macOS, Termux/Android) — no hardcoded paths.
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$(cd "$(dirname "$self")" && pwd)/$target" ;;
+  esac
+done
+DIR="$(cd "$(dirname "$self")" && pwd)"
+exec node "$DIR/sbxctl.mjs" "$@"
