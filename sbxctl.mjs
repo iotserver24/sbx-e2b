@@ -24,6 +24,22 @@ import { dirname } from 'node:path'
 import { homedir, platform } from 'node:os'
 
 const MANAGED_TAG = 'sbx-managed-v1'  // marks sandboxes this CLI owns
+const CREDS_FILE = `${homedir()}/.sbx/credentials`
+
+// API key resolution: E2B_API_KEY env var wins; otherwise the saved key
+// (`sbx login`) is loaded. The e2b SDK only reads the env var, so we inject it.
+function resolveApiKey() {
+  if (process.env.E2B_API_KEY) return process.env.E2B_API_KEY
+  try {
+    const saved = readFileSync(CREDS_FILE, 'utf8').trim()
+    if (saved) {
+      process.env.E2B_API_KEY = saved
+      return saved
+    }
+  } catch { /* no saved key */ }
+  return null
+}
+resolveApiKey()
 const TIMEOUT_MS = 15 * 60 * 1000          // auto-pause after 15 min of no activity
 const MAX_TTL_MS = 24 * 60 * 60 * 1000     // e2b Pro cap for a continuous run
 const WATCH_INTERVAL_S = 60                // keep-alive tick
@@ -40,7 +56,7 @@ const templateFor = (f) => FLAVORS[f] ?? `sbx-ssh-${f}-15c16g`
 
 // ---- parse args: flavor may be positional (sbx fedora ssh) or --flavor ----
 const argv = process.argv.slice(2)
-const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h', 'update', 'sc-install', 'sc-start', 'sc-stop', 'sc-status', 'sc-logs'])
+const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h', 'update', 'login', 'logout', 'e2b', 'sc-install', 'sc-start', 'sc-stop', 'sc-status', 'sc-logs'])
 const flavorFlagIdx = argv.indexOf('--flavor')
 let flavor = process.env.SBX_FLAVOR || ''
 let flavorExplicit = flavorFlagIdx !== -1 || !!process.env.SBX_FLAVOR
@@ -240,6 +256,49 @@ async function cmdOff() {
   console.log(`[${flavor}] sandbox killed: ${sbx.sandboxId}`)
 }
 
+// ---- account: save/clear the e2b API key (~/.sbx/credentials) -------------
+async function cmdLogin() {
+  // Usage: sbx login            (prompts, input hidden)
+  //        sbx login e2b_...    (inline)
+  let key = cmdArgs[1]
+  if (!key) {
+    const rl = (await import('node:readline/promises')).default
+    const rl2 = rl.createInterface({ input: process.stdin, output: process.stderr, terminal: true })
+    // Hide input while typing.
+    const stdin = process.stdin
+    const wasRaw = stdin.isRaw
+    if (stdin.isTTY) stdin.setRawMode(true)
+    key = await rl2.question('Paste your e2b API key (hidden): ', { terminal: true })
+    if (stdin.isTTY) stdin.setRawMode(wasRaw)
+    rl2.close()
+    console.error('')
+  }
+  key = (key ?? '').trim()
+  if (!/^e2b_[A-Za-z0-9_-]+$/.test(key)) {
+    console.error("that doesn't look like an e2b API key (expected format: e2b_...)")
+    process.exit(1)
+  }
+  // Validate the key against the API before saving.
+  process.env.E2B_API_KEY = key
+  try {
+    const { Sandbox } = await import('e2b')
+    const p = Sandbox.list({ query: { state: ['running', 'paused'] } })
+    await p.nextItems()
+  } catch (e) {
+    console.error('key rejected by e2b:', e.message.slice(0, 120))
+    process.exit(1)
+  }
+  mkdirSync(dirname(CREDS_FILE), { recursive: true })
+  writeFileSync(CREDS_FILE, key + '\n', { mode: 0o600 })
+  console.log('saved. sbx will use this key automatically (env var still overrides).')
+  console.log('file:', CREDS_FILE, '(chmod 600)')
+}
+
+async function cmdLogout() {
+  if (existsSync(CREDS_FILE)) { unlinkSync(CREDS_FILE); console.log('saved key removed.') }
+  else console.log('no saved key.')
+}
+
 // ---- self-update: git pull the installed copy -----------------------------
 async function cmdUpdate() {
   // Resolve the real location of this script through any symlinks.
@@ -402,6 +461,8 @@ async function cmdWatch() {
 }
 
 let [cmd] = cmdArgs
+// `sbx e2b <key>` is an alias for `sbx login <key>`.
+if (cmd === 'e2b') { cmd = 'login' }
 // `sbx fedora` with no command = shorthand for `sbx fedora ssh`.
 if (!cmd && flavorExplicit) cmd = 'ssh'
 const usage = () => {
@@ -429,6 +490,8 @@ commands:
   sc-status   daemon health (:8790) + pid
   sc-logs     last 40 daemon log lines
   update      update sbx itself (git pull the installed copy)
+  login       save your e2b API key once (sbx login e2b_... or interactive)
+  logout      remove the saved key
   help      this text
 
 examples:
@@ -444,7 +507,7 @@ const commands = {
   status: cmdStatus, off: cmdOff, watch: cmdWatch, list: cmdList,
   'sc-install': cmdScInstall, 'sc-start': cmdScStart, 'sc-stop': cmdScStop,
   'sc-status': cmdScStatus, 'sc-logs': cmdScLogs,
-  update: cmdUpdate,
+  update: cmdUpdate, login: cmdLogin, logout: cmdLogout,
   help: usage, '--help': usage, '-h': usage, '-help': usage, h: usage,
 }
 if (!commands[cmd]) {
@@ -454,6 +517,12 @@ if (!commands[cmd]) {
 try {
   await commands[cmd]()
 } catch (e) {
+  if (/401|Unauthorized|api key|E2B_API_KEY/i.test(e.message) && !process.env.E2B_API_KEY) {
+    console.error('error: no e2b API key found. Set it once with:')
+    console.error('  sbx login            (interactive, hidden input)')
+    console.error('  sbx login e2b_...    (inline)')
+    process.exit(1)
+  }
   console.error('error:', e.message)
   process.exit(1)
 }
