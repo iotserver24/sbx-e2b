@@ -1,0 +1,7 @@
+node_modules/
+.sbx-state*.json
+.env
+keys/
+vela/
+build-vela.mjs
+template-vela.mjs

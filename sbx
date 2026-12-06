@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# sbx — e2b sandbox CLI. Resolves its own symlink so it works from anywhere.
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$(dirname "$self")/$target" ;;
+  esac
+done
+exec node "$(cd "$(dirname "$self")" && pwd)/sbxctl.mjs" "$@"
