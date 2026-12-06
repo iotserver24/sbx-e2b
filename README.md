@@ -1,35 +1,50 @@
-# e2b sandbox with SSH + 15-min inactivity auto-pause
+# sbx — e2b sandbox with SSH + 15-min inactivity auto-pause
 
-Turn on an [e2b.dev](https://e2b.dev) cloud sandbox, SSH into it, and it **auto-pauses after 15 minutes of inactivity** — preserving the full filesystem *and* memory (running processes survive a pause/resume). Available in three OS flavors: **Ubuntu, Fedora, and Arch**, all 16 vCPU / 16 GB RAM, runnable side by side.
+Turn on an [e2b.dev](https://e2b.dev) cloud sandbox, SSH into it, and it **auto-pauses after 15 minutes of inactivity** — preserving the full filesystem *and* memory (running processes survive a pause/resume). Three OS flavors: **Ubuntu, Fedora, and Arch**, all 16 vCPU / 16 GB RAM, runnable side by side.
+
+**The sandbox belongs to your e2b account, not your machine.** Log in from a laptop, pause it, and `sbx on` from a different computer (same API key) brings back the *same* sandbox with everything intact.
 
 ```bash
 sbx --flavor arch on     # turn on an Arch sandbox
 sbx --flavor arch ssh    # log in as root
 ```
 
-## How it works
-
-- **Template** (`template*.mjs`): a base OS image + `openssh-server` + `websocat`. A start command bridges the sandbox's public WebSocket endpoint (port 8081) to the in-sandbox sshd (port 22). Templates are built in **e2b's cloud** — no Docker needed locally.
-- **CLI** (`sbxctl.mjs`): creates the sandbox with a 15-minute TTL and e2b's native `onTimeout: pause` lifecycle, so e2b pauses it when the timer expires and `Sandbox.connect()` auto-resumes it later.
-- **Watcher** (`sbx watch`): e2b does *not* extend the TTL when you run commands or SSH, so the watcher counts live SSH sessions (via SSH ControlMaster sockets) and pushes the TTL to the 24 h cap while a session is open. When the last session closes, it stops extending and the sandbox pauses ~15 minutes later.
-
 ## Install
 
-Requirements: **Node.js 18+**, an **e2b API key** (free at [console.e2b.dev](https://console.e2b.dev) — starts with `e2b_`), and `websocat` on your PATH (`cargo install websocat`, `brew install websocat`, or grab the static binary from [websocat releases](https://github.com/vi/websocat/releases)).
+Requires **Node.js 18+** and an **e2b API key** (free at [console.e2b.dev](https://console.e2b.dev), starts with `e2b_`).
+
+### Linux / macOS
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/iotserver24/sbx-e2b/main/install.sh | bash
+```
+
+Also install `websocat` (the SSH transport): `cargo install websocat`, `brew install websocat`, or the [static binary](https://github.com/vi/websocat/releases).
+
+### Windows (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/iotserver24/sbx-e2b/main/install.ps1 | iex
+```
+
+(websocat is auto-installed via winget when available.)
+
+### Manual (any platform)
 
 ```bash
 git clone https://github.com/iotserver24/sbx-e2b.git
-cd sbx-e2b
-npm install
+cd sbx-e2b && npm install
+node sbxctl.mjs --help
+```
+
+### Set up your API key
+
+```bash
+# Linux / macOS — add to ~/.bashrc or ~/.zshrc:
 export E2B_API_KEY=e2b_...
 
-# one-time: build the template(s) you want in e2b's cloud (~1 min each)
-node build-all.mjs              # all three flavors
-node build-all.mjs arch         # just one
-
-# make the CLI available everywhere
-mkdir -p ~/.local/bin
-ln -sf "$PWD/sbx" ~/.local/bin/sbx
+# Windows (new terminals only):
+setx E2B_API_KEY "e2b_..."
 ```
 
 ## Usage
@@ -44,17 +59,19 @@ sbx --flavor arch pause         # pause now (memory snapshot)
 sbx --flavor arch resume        # wake it up — everything intact
 sbx --flavor arch off           # kill it (state is gone)
 sbx list                        # all flavors and which are running
+sbx help                        # full command reference
 ```
 
 ### The 15-minute inactivity pause
 
-Start the keep-alive watcher once per session (or from your shell rc):
+The keep-alive watcher starts automatically with `sbx on`. While an SSH session is active the sandbox stays up; when the last session goes idle, the countdown starts and e2b pauses it 15 minutes later. The next `sbx on` / `sbx ssh` restores it **exactly** as you left it — files, processes, logins, everything. (`sbx watch` runs the same loop manually if you prefer.)
 
-```bash
-nohup sbx watch --all > /tmp/sbx-watch.log 2>&1 &
-```
+### Same sandbox on every machine
 
-While an SSH session is open, the sandbox stays up. Log out and the countdown begins; 15 minutes later e2b pauses it. The next `sbx on` / `sbx ssh` / SDK request restores it **exactly** as you left it — files, processes, logins, everything.
+Sandboxes are tagged with stable e2b metadata and discovered by that tag — never by local files. Two consequences:
+
+- Any machine with the same `E2B_API_KEY` finds and resumes the same sandbox.
+- The SSH keypair lives in `~/.sbx/keys` per machine; each machine's public key is auto-installed into the sandbox on `on`/`ssh`, so multiple machines can SSH into the same sandbox.
 
 ### Flavors
 
@@ -64,11 +81,20 @@ While an SSH session is open, the sandbox stays up. Log out and the countdown be
 | `fedora` | `sbx-ssh-fedora-15c16g` | Fedora 43 |
 | `arch` | `sbx-ssh-arch-15c16g` | Arch Linux |
 
-Each flavor keeps its own sandbox and state file (`.sbx-state-<flavor>.json`), so several can run at once.
+Each flavor is an independent sandbox, so several can run at once.
 
 ## Notes
 
 - e2b's API only accepts CPU counts of 1 or an even number, so the "15 cores" request is satisfied with **16 vCPUs**. Memory is exactly 16 GB.
-- Continuous runtime is capped by your e2b plan (24 h Pro / 1 h Hobby) — the watcher's TTL extension respects that cap. Pause/resume resets the window, so you can keep a sandbox for as long as you want.
+- Continuous runtime is capped by your e2b plan (24 h Pro / 1 h Hobby). Pause/resume resets the window, so you can keep a sandbox for as long as you want.
 - Paused sandboxes are kept by e2b indefinitely until you `sbx off`.
-- The default SSH credentials are root with a generated keypair (`keys/id_ed25519`, injected automatically on `on`/`ssh`); a root password fallback (`password`) also exists in the image.
+- SSH credentials: a per-machine keypair (`~/.sbx/keys`, auto-registered) plus a root password fallback (`password`).
+
+## Building the templates
+
+Templates build in **e2b's cloud** — no Docker needed locally:
+
+```bash
+node build-all.mjs              # all three flavors (~1 min each)
+node build-all.mjs arch         # just one
+```

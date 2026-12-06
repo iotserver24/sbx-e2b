@@ -1,33 +1,38 @@
 // sbxctl — e2b-backed sandbox with SSH access and 15-min inactivity auto-pause.
 //
+// The sandbox is identified by stable e2b metadata (managed= sbx, flavor=X),
+// never by local files — so the SAME sandbox follows you across machines:
+// any system with the same E2B_API_KEY finds, resumes, and reuses it.
+//
 // Commands:
-//   sbxctl on        turn the sandbox on (or resume it if paused)
-//   sbxctl ssh       SSH in (ProxyCommand tunnels over WebSocket via websocat)
-//   sbxctl pause     pause immediately (full memory snapshot)
-//   sbxctl resume    resume a paused sandbox without SSH-ing
-//   sbxctl status    show sandbox state, TTL, and activity state
-//   sbxctl off       kill the sandbox (its state is gone)
-//   sbxctl watch     keep-alive loop: extends the TTL while SSH sessions exist
-//   sbxctl list      show which flavors exist and which are on
+//   sbx on        turn the sandbox on (or resume it if paused)
+//   sbx ssh       SSH in (ProxyCommand tunnels over WebSocket via websocat)
+//   sbx pause     pause immediately (full memory snapshot)
+//   sbx resume    resume a paused sandbox without SSH-ing
+//   sbx status    show sandbox state, TTL, and activity state
+//   sbx off       kill the sandbox (its state is gone)
+//   sbx list      show which flavors exist and which are on
+//   sbx watch     keep-alive loop: extends the TTL while SSH sessions exist
+//   sbx help      help text
 //
 // Flavors: --flavor ubuntu | fedora | arch  (default: ubuntu)
-// Each flavor keeps its own state file, so several can run side by side.
-//
-// State file: .sbx-state-<flavor>.json (sandbox id, template, timestamps).
 import { Sandbox } from 'e2b'
-import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs'
 import { execSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { homedir, platform } from 'node:os'
 
 const FLAVORS = {
   ubuntu: 'sbx-ssh-15c16g',
   fedora: 'sbx-ssh-fedora-15c16g',
   arch: 'sbx-ssh-arch-15c16g',
 }
-const SSH_KEY = new URL('./keys/id_ed25519', import.meta.url).pathname
+const MANAGED_TAG = 'sbx-managed-v1'  // marks sandboxes this CLI owns
+const SSH_KEY_DIR = new URL('./keys/', import.meta.url).pathname
 const TIMEOUT_MS = 15 * 60 * 1000          // auto-pause after 15 min of no activity
 const MAX_TTL_MS = 24 * 60 * 60 * 1000     // e2b Pro cap for a continuous run
 const WATCH_INTERVAL_S = 60                // keep-alive tick
+const WATCH_PID_FILE = '/tmp/sbx-watch.pid'
 
 // ---- flavor from --flavor / SBX_FLAVOR / default --------------------------
 const argv = process.argv.slice(2)
@@ -40,25 +45,39 @@ if (!FLAVORS[flavor]) {
 const cmdArgs = flavorIdx !== -1 ? [...argv.slice(0, flavorIdx), ...argv.slice(flavorIdx + 2)] : argv
 
 const TEMPLATE = FLAVORS[flavor]
-const STATE_FILE = new URL(`./.sbx-state-${flavor}.json`, import.meta.url).pathname
+const sbxMetadata = { managed: MANAGED_TAG, flavor }
 
-const readState = () => existsSync(STATE_FILE) ? JSON.parse(readFileSync(STATE_FILE, 'utf8')) : null
-const writeState = (s) => writeFileSync(STATE_FILE, JSON.stringify(s, null, 2))
-const clearState = () => { if (existsSync(STATE_FILE)) unlinkSync(STATE_FILE) }
+// Per-user keypair stored in ~/.sbx/keys — synced nowhere, but the PUBLIC key
+// is installed into the sandbox, so any machine with the same private key
+// (or the password fallback) can SSH in. First machine generates the key.
+const KEY_DIR = `${homedir()}/.sbx/keys`
+const SSH_KEY = `${KEY_DIR}/id_ed25519`
 
-// ssh sessions are counted from the local ControlMaster sockets (see sshCmd).
+function ensureKeypair() {
+  if (existsSync(SSH_KEY)) return
+  mkdirSync(KEY_DIR, { recursive: true })
+  execSync(`ssh-keygen -t ed25519 -N "" -f ${SSH_KEY} -C "sbx" -q`)
+}
+
+const readState = () => null // legacy: state now lives in e2b metadata
+const writeState = () => {}
+const clearState = () => {
+  // remove legacy per-flavor state files from older versions
+  for (const f of ['.sbx-state.json', `.sbx-state-${flavor}.json`]) {
+    const p = new URL(`./${f}`, import.meta.url).pathname
+    if (existsSync(p)) { try { unlinkSync(p) } catch {} }
+  }
+}
+
+// ssh sessions are counted from local ControlMaster sockets; a session is
+// "active" only if its socket was touched in the last 15 min, so a closed
+// terminal doesn't hold the sandbox open forever.
 const sshSessionCount = () => {
   try {
-    // `find` exits non-zero on unreadable /tmp subdirs even with 2>/dev/null.
     const out = execSync("find /tmp -maxdepth 2 -name 'sbx-ssh-*.sock' 2>/dev/null || true", { encoding: 'utf8' })
     let n = 0
     for (const f of out.trim().split('\n').filter(Boolean)) {
       if (!existsSync(f)) continue
-      // A socket file only exists while the master connection is alive — but
-      // ControlPersist keeps it for 15m after the last interactive command.
-      // Treat the session as active only if the master was used recently
-      // (mtime < 15 min), so closing your laptop / killing the terminal
-      // doesn't hold the sandbox open forever.
       try {
         const age = Date.now() - execSync(`stat -c %Y ${f}`, { encoding: 'utf8' }).trim() * 1000
         if (age < 15 * 60 * 1000) n++
@@ -71,6 +90,7 @@ const sshSessionCount = () => {
 // Install the local public key so SSH is key-based (password prompts don't
 // work in non-interactive SSH).
 async function installSshKey(sandboxId) {
+  ensureKeypair()
   const pub = readFileSync(SSH_KEY + '.pub', 'utf8').trim()
   const sbx = await Sandbox.connect(sandboxId)
   await sbx.commands.run(
@@ -80,15 +100,13 @@ async function installSshKey(sandboxId) {
   await sbx.commands.run("sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/; s/^#\\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config && pgrep -x sshd >/dev/null && kill -HUP $(pgrep -x sshd) || /usr/sbin/sshd", { user: 'root' })
 }
 
+// The sandbox is found by its metadata tag — this is what makes it "the same
+// sandbox" on every machine that shares the API key.
 async function findSbx() {
-  const st = readState()
-  const paginator = Sandbox.list({ query: { state: ['running', 'paused'], template: TEMPLATE } })
+  const paginator = Sandbox.list({
+    query: { state: ['running', 'paused'], metadata: sbxMetadata, template: TEMPLATE },
+  })
   const items = await paginator.nextItems()
-  if (st?.sandboxId) {
-    const mine = items.find(s => s.sandboxId === st.sandboxId)
-    if (mine) return mine
-  }
-  // Fall back to any sandbox of this template (e.g. state file lost).
   return items[0] ?? null
 }
 
@@ -107,40 +125,55 @@ async function ensureOn() {
   const sbx = await Sandbox.create({
     template: TEMPLATE,
     timeoutMs: TIMEOUT_MS,
+    metadata: sbxMetadata,
     lifecycle: { onTimeout: 'pause', autoResume: true },
   })
-  writeState({ sandboxId: sbx.sandboxId, template: TEMPLATE, createdAt: new Date().toISOString() })
   return sbx
 }
 
 function sshCmd(sandboxId) {
+  const knownHosts = platform() === 'win32' ? 'NUL' : '/dev/null'
+  const proxy = `websocat --binary -B 65536 - wss://8081-${sandboxId}.e2b.app`
   return [
     'ssh',
     `-i ${SSH_KEY}`,
     '-o StrictHostKeyChecking=no',
-    '-o UserKnownHostsFile=/dev/null',
+    `-o UserKnownHostsFile=${knownHosts}`,
     '-o ControlMaster=auto -o ControlPath=/tmp/sbx-ssh-%C.sock -o ControlPersist=15m',
-    `-o ProxyCommand='websocat --binary -B 65536 - wss://8081-${sandboxId}.e2b.app'`,
+    `-o ProxyCommand="${proxy}"`,
     'root@' + sandboxId,
   ].join(' ')
 }
 
+// Spawn a detached watcher so `on`/`ssh` are self-protecting — the user never
+// has to remember to start one. Only one watcher (pidfile-guarded).
+function ensureWatcher() {
+  try {
+    const pid = parseInt(readFileSync(WATCH_PID_FILE, 'utf8').trim(), 10)
+    process.kill(pid, 0) // throws if not running
+    return // already watching
+  } catch { /* no watcher yet */ }
+  const self = fileURLToPath(import.meta.url)
+  const child = spawn(process.execPath, [self, 'watch', '--all'], { stdio: 'ignore', detached: true })
+  child.unref()
+  writeFileSync(WATCH_PID_FILE, String(child.pid))
+}
+
 async function cmdOn() {
   const sbx = await ensureOn()
-  const st = readState() ?? {}
-  writeState({ ...st, sandboxId: sbx.sandboxId, template: TEMPLATE })
+  clearState() // drop legacy state files
   await installSshKey(sbx.sandboxId)
-  ensureWatcher() // keep-alive starts automatically; no manual `watch` needed
+  ensureWatcher()
   console.log(`[${flavor}] sandbox on: ${sbx.sandboxId}`)
   console.log(`  ssh:      sbx --flavor ${flavor} ssh   (or: ${sshCmd(sbx.sandboxId)})`)
 }
 
 async function cmdSsh() {
   const sbx = await ensureOn()
-  writeState({ ...(readState() ?? {}), sandboxId: sbx.sandboxId, template: TEMPLATE })
   await installSshKey(sbx.sandboxId)
+  ensureWatcher()
   const { spawnSync } = await import('node:child_process')
-  const r = spawnSync(sshCmd(sbx.sandboxId), { stdio: 'inherit', shell: '/bin/bash' })
+  const r = spawnSync(sshCmd(sbx.sandboxId), { stdio: 'inherit', shell: true })
   process.exit(r.status ?? 1)
 }
 
@@ -171,24 +204,20 @@ async function cmdOff() {
   const sbx = await findSbx()
   if (!sbx) return console.log(`[${flavor}] no sandbox found`)
   await Sandbox.kill(sbx.sandboxId)
-  clearState()
   console.log(`[${flavor}] sandbox killed: ${sbx.sandboxId}`)
 }
 
 async function cmdList() {
   console.log('flavors:')
   for (const [name, tpl] of Object.entries(FLAVORS)) {
-    const stFile = new URL(`./.sbx-state-${name}.json`, import.meta.url).pathname
     let live = '(no sandbox)'
-    if (existsSync(stFile)) {
-      try {
-        const st = JSON.parse(readFileSync(stFile, 'utf8'))
-        const paginator = Sandbox.list({ query: { state: ['running', 'paused'], template: tpl } })
-        const items = await paginator.nextItems()
-        const found = items.find(s => s.sandboxId === st.sandboxId)
-        if (found) live = found.sandboxId + ' [' + found.state + ']'
-      } catch { /* listing failure → treat as absent */ }
-    }
+    try {
+      const paginator = Sandbox.list({
+        query: { state: ['running', 'paused'], metadata: { managed: MANAGED_TAG, flavor: name }, template: tpl },
+      })
+      const items = await paginator.nextItems()
+      if (items[0]) live = items[0].sandboxId + ' [' + items[0].state + ']'
+    } catch { /* listing failure → treat as absent */ }
     console.log(`  ${name.padEnd(8)} template=${tpl}  ${live}`)
   }
 }
@@ -197,33 +226,13 @@ async function cmdList() {
 // to MAX_TTL so e2b never auto-pauses mid-session. When no sessions remain,
 // stop extending — the TTL set by ensureOn then runs out and e2b's native
 // onTimeout:'pause' pauses the sandbox ~15 min after the last activity.
-// With --all it watches every flavor that has a running sandbox.
-const WATCH_PID_FILE = '/tmp/sbx-watch.pid'
-
-// Spawn a detached watcher so `on`/`ssh` are self-protecting — the user never
-// has to remember to start one. Only one watcher (pidfile-guarded).
-export function ensureWatcher() {
-  try {
-    const pid = parseInt(readFileSync(WATCH_PID_FILE, 'utf8').trim(), 10)
-    process.kill(pid, 0) // throws if not running
-    return // already watching
-  } catch { /* no watcher yet */ }
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'watch', '--all'], {
-    stdio: 'ignore',
-    detached: true,
-  })
-  child.unref()
-  writeFileSync(WATCH_PID_FILE, String(child.pid))
-}
-
+// Watches every flavor that has a running sandbox.
 async function cmdWatch() {
-  const flavors = argv.includes('--all') ? Object.keys(FLAVORS) : [flavor]
-  console.log(`watch: extending TTL while SSH sessions are open (checking every ${WATCH_INTERVAL_S}s; flavors: ${flavors.join(', ')})`)
+  console.log(`watch: extending TTL while SSH sessions are open (checking every ${WATCH_INTERVAL_S}s; all flavors)`)
   for (;;) {
-    for (const f of flavors) {
+    for (const [name, tpl] of Object.entries(FLAVORS)) {
       try {
-        const tpl = FLAVORS[f]
-        const paginator = Sandbox.list({ query: { state: ['running'], template: tpl } })
+        const paginator = Sandbox.list({ query: { state: ['running'], metadata: { managed: MANAGED_TAG, flavor: name }, template: tpl } })
         const items = await paginator.nextItems()
         const sbx = items[0]
         if (sbx) {
@@ -234,7 +243,7 @@ async function cmdWatch() {
           // sessions === 0: leave the TTL alone so the 15-min auto-pause fires.
         }
       } catch (e) {
-        console.error(`watch tick failed for ${f}:`, e.message)
+        console.error(`watch tick failed for ${name}:`, e.message)
       }
     }
     await new Promise(r => setTimeout(r, WATCH_INTERVAL_S * 1000))
@@ -244,6 +253,9 @@ async function cmdWatch() {
 const [cmd] = cmdArgs
 const usage = () => {
   console.log(`sbx — e2b sandbox with SSH + 15-min inactivity auto-pause
+
+The sandbox is tied to your e2b account (API key), not this machine —
+any computer with the same E2B_API_KEY gets the same sandbox back.
 
 usage:
   sbx [--flavor ubuntu|fedora|arch] <command>
@@ -256,7 +268,7 @@ commands:
   status    state, resources, minutes to auto-pause
   off       kill the sandbox (state is gone)
   list      show all flavors and which have sandboxes
-  watch     keep-alive loop (runs automatically after 'on'; --all covers every flavor)
+  watch     keep-alive loop (runs automatically after 'on'; covers every flavor)
   help      this text
 
 examples:

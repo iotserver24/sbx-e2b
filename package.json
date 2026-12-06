@@ -1,17 +1,25 @@
 {
-  "name": "sbx",
+  "name": "sbx-e2b",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
-  "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+  "description": "e2b.dev cloud sandbox CLI: SSH access + 15-min inactivity auto-pause (Ubuntu/Fedora/Arch, 16 vCPU/16GB). Same sandbox follows you across machines via your e2b API key.",
+  "type": "module",
+  "main": "sbxctl.mjs",
+  "bin": {
+    "sbx": "./sbxctl.mjs"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
+  "scripts": {
+    "build": "node build-all.mjs",
+    "start": "node sbxctl.mjs"
+  },
+  "keywords": [
+    "e2b", "sandbox", "ssh", "cloud", "devops", "cli",
+    "ubuntu", "fedora", "arch", "auto-pause"
+  ],
+  "license": "AGPL-3.0-or-later",
   "dependencies": {
-    "dotenv": "^18.0.10",
     "e2b": "^2.67.1"
+  },
+  "engines": {
+    "node": ">=18"
   }
 }
