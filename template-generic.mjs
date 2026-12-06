@@ -15,13 +15,22 @@ const SC_REL = `https://github.com/supercharge-cli/supercharge-releases/releases
 
 // Idempotent daemon launcher — same contract as cloud-infra/sandbox/e2b-supercharge-daemon.
 const LAUNCHER = `#!/bin/bash
-# Idempotent Supercharge daemon launcher (cloud-infra contract).
+# Idempotent Supercharge daemon launcher (cloud-infra contract, e2b-aware).
 set -u
-mkdir -p /home/user/workspace /home/user/.superagent /home/user/workspace/.superagent-media
+mkdir -p /home/user/workspace /home/user/.superagent /home/user/workspace/.superagent-media /home/user/.supercharge/state /home/user/.supercharge/browser-profile
+# Sandbox-local capability for the isolated Plugin API controller (entrypoint.sh contract).
+if [ ! -s /home/user/.superagent/plugin-control.capability ]; then
+  umask 077
+  head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /home/user/.superagent/plugin-control.capability
+  chmod 600 /home/user/.superagent/plugin-control.capability
+  umask 022
+fi
 set -a
 [ -f /home/user/.superagent/daemon.env ] && . /home/user/.superagent/daemon.env
 [ -f /home/user/.superagent/gateway.env ] && . /home/user/.superagent/gateway.env
 set +a
+# e2b-aware: daemon enables browser rules + platform prompt when it sees this.
+export SUPERCHARGE_RUNTIME_MODE="\${SUPERCHARGE_RUNTIME_MODE:-e2b}"
 export SUPERAGENT_BIND="\${SUPERAGENT_BIND:-0.0.0.0:8790}"
 export SUPERAGENT_AGENT_BINARY="\${SUPERAGENT_AGENT_BINARY:-/usr/local/bin/supercharge}"
 export SUPERAGENT_DAEMON_WORKDIR="\${SUPERAGENT_DAEMON_WORKDIR:-/home/user/workspace}"
@@ -30,8 +39,8 @@ export SUPERAGENT_MEDIA_ROOT="\${SUPERAGENT_MEDIA_ROOT:-/home/user/workspace/.su
 export SUPERAGENT_BROWSER_CONTROL_ENABLED="\${SUPERAGENT_BROWSER_CONTROL_ENABLED:-true}"
 export SUPERAGENT_WAKE_PORT="\${SUPERAGENT_WAKE_PORT:-8788}"
 export SUPERAGENT_DAEMON_COMMAND="\${SUPERAGENT_DAEMON_COMMAND:-/usr/local/bin/supercharge-superagent-server}"
-PIDFILE=/tmp/supercharge-daemon.pid
-LOGFILE=/tmp/supercharge-daemon.log
+PIDFILE=/home/user/.superagent/supercharge-daemon.pid
+LOGFILE=/home/user/.superagent/supercharge-daemon.log
 if [ -f "$PIDFILE" ]; then
   old=$(cat "$PIDFILE" || true)
   if [ -n "\${old:-}" ] && kill -0 "$old" 2>/dev/null; then kill "$old" 2>/dev/null || true; sleep 0.5; fi
@@ -52,7 +61,7 @@ const SUPERCHARGE_CMDS = [
   `curl -fsSL --retry 5 -o /usr/local/bin/supercharge-superagent-server ${SC_REL}/superagent-server-linux-x86_64`,
   'chmod 755 /usr/local/bin/supercharge /usr/local/bin/supercharge-superagent-server',
   'ln -sfn /usr/local/bin/supercharge /usr/local/bin/sc',
-  'mkdir -p /opt/vectra /home/user/workspace/.superagent-media /home/user/.superagent',
+  'mkdir -p /opt/vectra /home/user/workspace/.superagent-media /home/user/.superagent /home/user/.supercharge/state /home/user/.supercharge/browser-profile',
   `echo '${Buffer.from(LAUNCHER).toString('base64')}' | base64 -d > /opt/vectra/start-supercharge-daemon.sh`,
   'chmod 755 /opt/vectra/start-supercharge-daemon.sh',
   '/usr/local/bin/supercharge --version',

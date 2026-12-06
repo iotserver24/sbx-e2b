@@ -418,20 +418,20 @@ async function cmdScStart() {
 async function cmdScStop() {
   const sbx = await scFindDaemon()
   const out = await scRun(sbx.sandboxId,
-    'if [ -f /tmp/supercharge-daemon.pid ]; then kill $(cat /tmp/supercharge-daemon.pid) 2>/dev/null && echo stopped; else echo "not running"; fi')
+    'if [ -f /home/user/.superagent/supercharge-daemon.pid ]; then kill $(cat /home/user/.superagent/supercharge-daemon.pid) 2>/dev/null && echo stopped; else echo "not running"; fi')
   console.log(out.trim())
 }
 
 async function cmdScStatus() {
   const sbx = await scFindDaemon()
   const out = await scRun(sbx.sandboxId,
-    'curl -fsS -m 3 http://127.0.0.1:8790/health 2>/dev/null && echo " :8790 healthy" || echo "daemon not responding on :8790"; [ -f /tmp/supercharge-daemon.pid ] && echo "pid: $(cat /tmp/supercharge-daemon.pid)"')
+    'curl -fsS -m 3 http://127.0.0.1:8790/health 2>/dev/null && echo " :8790 healthy" || echo "daemon not responding on :8790"; [ -f /home/user/.superagent/supercharge-daemon.pid ] && echo "pid: $(cat /home/user/.superagent/supercharge-daemon.pid)"')
   console.log(out.trim())
 }
 
 async function cmdScLogs() {
   const sbx = await scFindDaemon()
-  const out = await scRun(sbx.sandboxId, 'tail -n 40 /tmp/supercharge-daemon.log 2>/dev/null || echo "no log yet"')
+  const out = await scRun(sbx.sandboxId, 'tail -n 40 /home/user/.superagent/supercharge-daemon.log 2>/dev/null || echo "no log yet"')
   console.log(out)
 }
 
@@ -464,8 +464,8 @@ async function cmdScInstall() {
     'export SUPERAGENT_BROWSER_CONTROL_ENABLED="${SUPERAGENT_BROWSER_CONTROL_ENABLED:-true}"',
     'export SUPERAGENT_WAKE_PORT="${SUPERAGENT_WAKE_PORT:-8788}"',
     'export SUPERAGENT_DAEMON_COMMAND="${SUPERAGENT_DAEMON_COMMAND:-/usr/local/bin/supercharge-superagent-server}"',
-    'PIDFILE=/tmp/supercharge-daemon.pid',
-    'LOGFILE=/tmp/supercharge-daemon.log',
+    'PIDFILE=/home/user/.superagent/supercharge-daemon.pid',
+    'LOGFILE=/home/user/.superagent/supercharge-daemon.log',
     'if [ -f "$PIDFILE" ]; then',
     '  old=$(cat "$PIDFILE" || true)',
     '  if [ -n "${old:-}" ] && kill -0 "$old" 2>/dev/null; then kill "$old" 2>/dev/null || true; sleep 0.5; fi',
