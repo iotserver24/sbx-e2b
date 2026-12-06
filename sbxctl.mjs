@@ -25,6 +25,7 @@ import { homedir, platform, tmpdir } from 'node:os'
 
 const MANAGED_TAG = 'sbx-managed-v1'  // marks sandboxes this CLI owns
 const CREDS_FILE = `${homedir()}/.sbx/credentials`
+const FLAVORS_FILE = `${homedir()}/.sbx/flavors.json`
 
 // API key resolution: E2B_API_KEY env var wins; otherwise the saved key
 // (`sbx login`) is loaded. The e2b SDK only reads the env var, so we inject it.
@@ -52,11 +53,18 @@ const FLAVORS = {
   fedora: 'sbx-ssh-fedora-15c16g',
   arch: 'sbx-ssh-arch-15c16g',
 }
-const templateFor = (f) => FLAVORS[f] ?? `sbx-ssh-${f}-15c16g`
+const readCustomFlavors = () => {
+  try { return JSON.parse(readFileSync(FLAVORS_FILE, 'utf8')) } catch { return {} }
+}
+const saveCustomFlavors = (m) => {
+  mkdirSync(dirname(FLAVORS_FILE), { recursive: true })
+  writeFileSync(FLAVORS_FILE, JSON.stringify(m, null, 2))
+}
+const templateFor = (f) => FLAVORS[f] ?? readCustomFlavors()[f]?.template ?? `sbx-ssh-${f}-15c16g`
 
 // ---- parse args: flavor may be positional (sbx fedora ssh) or --flavor ----
 const argv = process.argv.slice(2)
-const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h', 'update', 'login', 'logout', 'e2b', 'sc-install', 'sc-start', 'sc-stop', 'sc-status', 'sc-logs'])
+const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h', 'update', 'login', 'logout', 'e2b', 'connect', 'sc-install', 'sc-start', 'sc-stop', 'sc-status', 'sc-logs'])
 const flavorFlagIdx = argv.indexOf('--flavor')
 let flavor = process.env.SBX_FLAVOR || ''
 let flavorExplicit = flavorFlagIdx !== -1 || !!process.env.SBX_FLAVOR
@@ -131,7 +139,14 @@ async function installSshKey(sandboxId) {
 
 // The sandbox is found by its metadata tag — this is what makes it "the same
 // sandbox" on every machine that shares the API key.
+// For custom (connected) flavors, the saved sandboxId is the identity instead.
 async function findSbx() {
+  const custom = readCustomFlavors()[flavor]
+  if (custom?.sandboxId) {
+    const paginator = Sandbox.list({ query: { state: ['running', 'paused'] } })
+    const items = await paginator.nextItems()
+    return items.find(s => s.sandboxId === custom.sandboxId) ?? null
+  }
   const paginator = Sandbox.list({
     query: { state: ['running', 'paused'], metadata: sbxMetadata, template: TEMPLATE },
   })
@@ -157,6 +172,12 @@ async function ensureOn() {
       console.error(`(stale entry ${existing.sandboxId} — creating a fresh sandbox)`)
       existing = null
     }
+  }
+  const custom = readCustomFlavors()[flavor]
+  if (custom?.sandboxId) {
+    // Connected flavor: the sandbox already exists (someone else's or paused);
+    // never create a new one — error if unreachable so the user reconnects.
+    throw new Error(`sandbox ${custom.sandboxId} for flavor '${flavor}' is not running or paused — reconnect with: sbx connect ${custom.sandboxId} ${flavor}`)
   }
   return await Sandbox.create({
     template: TEMPLATE,
@@ -255,6 +276,45 @@ async function cmdOff() {
   if (!sbx) return console.log(`[${flavor}] no sandbox found`)
   await Sandbox.kill(sbx.sandboxId)
   console.log(`[${flavor}] sandbox killed: ${sbx.sandboxId}`)
+}
+
+// ---- connect: attach to a shared sandbox and remember it as a flavor ------
+async function cmdConnect() {
+  const target = cmdArgs[1]
+  if (!target) {
+    console.error('usage: sbx connect <sandboxId> [name]')
+    console.error('  e.g. sbx connect i4qifb1x4dj5ufsre2brt myarch')
+    process.exit(1)
+  }
+  const { execSync: es } = await import('node:child_process')
+  // 1. Detect OS from the sandbox itself.
+  let osName = null
+  try {
+    const sbx = await Sandbox.connect(target)
+    const r = await sbx.commands.run(
+      ". /etc/os-release 2>/dev/null && echo $NAME", { user: 'root' })
+    osName = (r.stdout || '').trim().split(' ')[0].toLowerCase() || null
+  } catch (e) {
+    console.error('cannot reach sandbox:', e.message.slice(0, 120))
+    process.exit(1)
+  }
+  if (!osName) { console.error('could not detect the OS inside the sandbox'); process.exit(1) }
+
+  // 2. Resolve the template it runs on.
+  let templateId = null
+  try {
+    const list = await Sandbox.list({ query: { state: ['running', 'paused'] } }).nextItems()
+    templateId = list.find(s => s.sandboxId === target)?.templateId ?? null
+  } catch { /* listing failure → fall back to name guess */ }
+
+  // 3. Save it as a named flavor (default name = the OS).
+  const name = (cmdArgs[2] || osName).toLowerCase().replace(/[^a-z0-9-]/g, '-')
+  const map = readCustomFlavors()
+  map[name] = { template: templateId ?? `sbx-ssh-${osName}-15c16g`, sandboxId: target, os: osName, connectedAt: new Date().toISOString() }
+  saveCustomFlavors(map)
+  console.log(`connected: ${osName} sandbox ${target}`)
+  console.log(`saved as flavor '${name}' — from now on: sbx ${name}   (ssh) | sbx ${name} status | sbx ${name} off`)
+  console.log(`template: ${map[name].template}`)
 }
 
 // ---- account: save/clear the e2b API key (~/.sbx/credentials) -------------
@@ -504,6 +564,8 @@ commands:
   update      update sbx itself (git pull the installed copy)
   login       save your e2b API key once (sbx login e2b_... or interactive)
   logout      remove the saved key
+  connect     attach to a shared sandbox: sbx connect <id> [name] — detects OS, saves it
+  (then use it like any flavor: sbx <name>, sbx <name> ssh, sbx <name> off)
   help      this text
 
 examples:
@@ -519,7 +581,7 @@ const commands = {
   status: cmdStatus, off: cmdOff, watch: cmdWatch, list: cmdList,
   'sc-install': cmdScInstall, 'sc-start': cmdScStart, 'sc-stop': cmdScStop,
   'sc-status': cmdScStatus, 'sc-logs': cmdScLogs,
-  update: cmdUpdate, login: cmdLogin, logout: cmdLogout,
+  update: cmdUpdate, login: cmdLogin, logout: cmdLogout, connect: cmdConnect,
   help: usage, '--help': usage, '-h': usage, '-help': usage, h: usage,
 }
 if (!commands[cmd]) {
