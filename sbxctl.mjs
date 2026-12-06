@@ -37,6 +37,7 @@ const WATCH_PID_FILE = '/tmp/sbx-watch.pid'
 // ---- flavor from --flavor / SBX_FLAVOR / default --------------------------
 const argv = process.argv.slice(2)
 const flavorIdx = argv.indexOf('--flavor')
+const flavorExplicit = flavorIdx !== -1 || !!process.env.SBX_FLAVOR
 const flavor = (flavorIdx !== -1 ? argv[flavorIdx + 1] : process.env.SBX_FLAVOR) || 'ubuntu'
 if (!FLAVORS[flavor]) {
   console.error(`unknown flavor '${flavor}' — available: ${Object.keys(FLAVORS).join(', ')}`)
@@ -169,6 +170,21 @@ async function cmdOn() {
 }
 
 async function cmdSsh() {
+  if (!flavorExplicit) {
+    // Defaulting to ubuntu — check whether the user may have meant another flavor.
+    try {
+      const others = []
+      for (const [name, tpl] of Object.entries(FLAVORS)) {
+        if (name === flavor) continue
+        const p = Sandbox.list({ query: { state: ['running'], metadata: { managed: MANAGED_TAG, flavor: name }, template: tpl } })
+        const items = await p.nextItems()
+        if (items[0]) others.push(name)
+      }
+      if (others.length) {
+        console.error(`note: no --flavor given — connecting to the ${flavor} sandbox. Also running: ${others.join(', ')} (use --flavor ${others[0]} ssh to connect to that one)`)
+      }
+    } catch { /* listing failure → skip the hint */ }
+  }
   const sbx = await ensureOn()
   await installSshKey(sbx.sandboxId)
   ensureWatcher()
