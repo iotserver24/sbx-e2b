@@ -192,7 +192,7 @@ async function cmdSsh() {
         if (items[0]) others.push(name)
       }
       if (others.length) {
-        console.error(`note: no --flavor given — connecting to the ${flavor} sandbox. Also running: ${others.join(', ')} (use --flavor ${others[0]} ssh to connect to that one)`)
+        console.error(`(defaulting to ${flavor}; also running: ${others.join(', ')})`)
       }
     } catch { /* listing failure → skip the hint */ }
   }
@@ -395,7 +395,9 @@ async function cmdWatch() {
   }
 }
 
-const [cmd] = cmdArgs
+let [cmd] = cmdArgs
+// `sbx fedora` with no command = shorthand for `sbx fedora ssh`.
+if (!cmd && flavorExplicit) cmd = 'ssh'
 const usage = () => {
   console.log(`sbx — e2b sandbox with SSH + 15-min inactivity auto-pause
 
@@ -424,6 +426,7 @@ commands:
   help      this text
 
 examples:
+  sbx fedora                # shorthand for: sbx fedora ssh
   sbx on                    # Ubuntu sandbox
   sbx arch ssh              # SSH into the Arch sandbox
   sbx fedora off            # kill the Fedora sandbox
