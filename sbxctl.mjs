@@ -320,8 +320,18 @@ async function cmdUpdate() {
   execSync(`git -C "${dir}" reset -q --hard origin/main`, { stdio: 'inherit' })
   execSync(`npm install --prefix "${dir}" --omit=dev --silent`, { stdio: 'inherit' })
   const after = execSync(`git -C "${dir}" rev-parse --short HEAD`, { encoding: 'utf8' }).trim()
-  if (before === after) console.log(`sbx already up to date (${after})`)
-  else console.log(`sbx updated: ${before} -> ${after}`)
+  if (before === after) {
+    console.log(`sbx already up to date (${after})`)
+    return
+  }
+  console.log(`sbx updated: ${before} -> ${after}`)
+  // Show what changed, briefly.
+  try {
+    const log = execSync(`git -C "${dir}" log --oneline ${before}..${after}`, { encoding: 'utf8' }).trim()
+    for (const line of log.split('\n').slice(0, 5)) console.log('  • ' + line)
+    if (log.split('\n').length > 5) console.log('  • …')
+  } catch { /* log display is best-effort */ }
+  console.log('run "sbx help" to see what is new')
 }
 
 // ---- Supercharge daemon control (cloud-infra contract, port 8790) --------
