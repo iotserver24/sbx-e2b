@@ -21,7 +21,7 @@ import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync } from '
 import { execSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname } from 'node:path'
-import { homedir, platform } from 'node:os'
+import { homedir, platform, tmpdir } from 'node:os'
 
 const MANAGED_TAG = 'sbx-managed-v1'  // marks sandboxes this CLI owns
 const CREDS_FILE = `${homedir()}/.sbx/credentials`
@@ -43,7 +43,7 @@ resolveApiKey()
 const TIMEOUT_MS = 15 * 60 * 1000          // auto-pause after 15 min of no activity
 const MAX_TTL_MS = 24 * 60 * 60 * 1000     // e2b Pro cap for a continuous run
 const WATCH_INTERVAL_S = 60                // keep-alive tick
-const WATCH_PID_FILE = '/tmp/sbx-watch.pid'
+const WATCH_PID_FILE = `${tmpdir()}/sbx-watch.pid`
 
 // Baked-in flavors (template name mapping). Any other OS works via --os <name>
 // with template `sbx-ssh-<os>-15c16g` — build it with: node build-all.mjs <os>
@@ -102,7 +102,8 @@ const clearState = () => {
 // terminal doesn't hold the sandbox open forever.
 const sshSessionCount = () => {
   try {
-    const out = execSync("find /tmp -maxdepth 2 -name 'sbx-ssh-*.sock' 2>/dev/null || true", { encoding: 'utf8' })
+    const t = tmpdir()
+    const out = execSync(`find '${t}' -maxdepth 2 -name 'sbx-ssh-*.sock' 2>/dev/null || true`, { encoding: 'utf8' })
     let n = 0
     for (const f of out.trim().split('\n').filter(Boolean)) {
       if (!existsSync(f)) continue
@@ -173,7 +174,7 @@ function sshCmd(sandboxId) {
     `-i ${SSH_KEY}`,
     '-o StrictHostKeyChecking=no',
     `-o UserKnownHostsFile=${knownHosts}`,
-    '-o ControlMaster=auto -o ControlPath=/tmp/sbx-ssh-%C.sock -o ControlPersist=15m',
+    `-o ControlMaster=auto -o ControlPath=${tmpdir()}/sbx-ssh-%C.sock -o ControlPersist=15m`,
     `-o ProxyCommand="${proxy}"`,
     'root@' + sandboxId,
   ].join(' ')
