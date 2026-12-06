@@ -37,6 +37,50 @@ cd sbx-e2b && npm install
 node sbxctl.mjs --help
 ```
 
+### Android (Termux)
+
+Works on phones/tablets — same sandboxes as your PC, same key, same commands.
+
+1. Install **Termux from F-Droid** (the Play Store build is a stale fork that breaks Node):
+   <https://f-droid.org/packages/com.termux/>
+
+2. In Termux:
+
+```bash
+# base packages
+pkg update && pkg upgrade -y
+pkg install -y nodejs-lts git openssh curl
+
+# websocat (SSH transport) — native Android arm64 build, v1.14.2
+curl -fsSL -o $PREFIX/bin/websocat \
+  https://github.com/vi/websocat/releases/download/v1.14.2/websocat.aarch64-linux-android
+chmod +x $PREFIX/bin/websocat
+
+# sbx itself
+git clone https://github.com/iotserver24/sbx-e2b.git ~/.local/share/sbx-e2b
+cd ~/.local/share/sbx-e2b && npm install
+mkdir -p ~/.local/bin
+ln -sf ~/.local/share/sbx-e2b/sbx ~/.local/bin/sbx
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+
+# save your e2b API key (wizard, hidden input)
+sbx login
+```
+
+3. Use it exactly like on desktop:
+
+```bash
+sbx arch        # SSH into the same sandbox as your PC
+sbx fedora off  # kill a flavor
+sbx update      # update the CLI
+```
+
+**Termux notes**
+
+- Everything (the key in `~/.sbx/credentials`, SSH keys, the watcher pidfile, SSH sockets) lives in Termux's own storage — `os.tmpdir()` and `$HOME` resolve there automatically, nothing to configure.
+- Android kills background apps aggressively. For long sessions run `termux-wake-lock` (from `pkg install termux-api`) while working, or just keep the Termux session open.
+- The 15-min auto-pause behaves the same: if the phone suspends and no session is active, the sandbox pauses — next `sbx arch` restores it exactly.
+
 ### Set up your API key
 
 ```bash
