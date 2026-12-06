@@ -62,6 +62,14 @@ const SUPERCHARGE_CMDS = [
 const SC_AUTOSTART = '/opt/vectra/start-supercharge-daemon.sh || true; '
 
 // Per-OS setup: how to install packages, where sshd config lives.
+// Every image ships basic dev tools + fetch tools (fastfetch; neofetch where packaged).
+const DEV_PKGS = {
+  ubuntu: ['build-essential', 'git', 'curl', 'wget', 'unzip', 'htop', 'jq', 'fastfetch'],
+  debian: ['build-essential', 'git', 'curl', 'wget', 'unzip', 'htop', 'jq', 'fastfetch'],
+  fedora: ['gcc', 'gcc-c++', 'make', 'git', 'curl', 'wget', 'unzip', 'htop', 'jq', 'fastfetch'],
+  arch: ['base-devel', 'git', 'wget', 'unzip', 'htop', 'jq', 'fastfetch'],
+  alpine: ['build-base', 'git', 'wget', 'unzip', 'htop', 'jq', 'fastfetch'],
+}
 const OS_SETUP = {
   ubuntu: (pkgs) => [
     `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server curl libdbus-1-3 ${pkgs}`,
@@ -118,8 +126,9 @@ export function buildSshTemplate(os, extraPkgs = [], version) {
   if (!setup) {
     throw new Error(`unsupported OS '${os}' — supported: ${SUPPORTED_OS.join(', ')}`)
   }
+  const allPkgs = [...new Set([...(DEV_PKGS[os] ?? []), ...extraPkgs])]
   let tpl = OS_IMAGE[os](version)
-    .runCmd(setup(extraPkgs.join(' ')), { user: 'root' })
+    .runCmd(setup(allPkgs.join(' ')), { user: 'root' })
   if (SC_CAPABLE.has(os)) tpl = tpl.runCmd(SUPERCHARGE_CMDS, { user: 'root' })
   return tpl
     .setStartCmd(
