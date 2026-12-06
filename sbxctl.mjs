@@ -123,24 +123,30 @@ async function findSbx() {
 }
 
 async function ensureOn() {
-  const existing = await findSbx()
+  let existing = await findSbx()
   if (existing) {
-    if (existing.state === 'running') {
-      // Activity counts as "on" — extend the TTL to the full inactivity window.
-      await Sandbox.setTimeout(existing.sandboxId, TIMEOUT_MS)
-      return existing
+    try {
+      if (existing.state === 'running') {
+        // Activity counts as "on" — extend the TTL to the full inactivity window.
+        await Sandbox.setTimeout(existing.sandboxId, TIMEOUT_MS)
+        return existing
+      }
+      // Paused: connect() auto-resumes it.
+      const sbx = await Sandbox.connect(existing.sandboxId, { timeoutMs: TIMEOUT_MS })
+      return { sandboxId: sbx.sandboxId, state: 'running', cpuCount: sbx.cpuCount ?? existing.cpuCount, memoryMB: sbx.memoryMB ?? existing.memoryMB }
+    } catch (e) {
+      // Stale listing entry (e.g. killed moments ago) — fall through and create fresh.
+      if (!/not found/i.test(e.message)) throw e
+      console.error(`(stale entry ${existing.sandboxId} — creating a fresh sandbox)`)
+      existing = null
     }
-    // Paused: connect() auto-resumes it.
-    const sbx = await Sandbox.connect(existing.sandboxId, { timeoutMs: TIMEOUT_MS })
-    return { sandboxId: sbx.sandboxId, state: 'running', cpuCount: sbx.cpuCount ?? existing.cpuCount, memoryMB: sbx.memoryMB ?? existing.memoryMB }
   }
-  const sbx = await Sandbox.create({
+  return await Sandbox.create({
     template: TEMPLATE,
     timeoutMs: TIMEOUT_MS,
     metadata: sbxMetadata,
     lifecycle: { onTimeout: 'pause', autoResume: true },
   })
-  return sbx
 }
 
 function sshCmd(sandboxId) {
