@@ -39,7 +39,7 @@ const templateFor = (f) => FLAVORS[f] ?? `sbx-ssh-${f}-15c16g`
 
 // ---- parse args: flavor may be positional (sbx fedora ssh) or --flavor ----
 const argv = process.argv.slice(2)
-const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h'])
+const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h', 'sc-install', 'sc-start', 'sc-stop', 'sc-status', 'sc-logs'])
 const flavorFlagIdx = argv.indexOf('--flavor')
 let flavor = process.env.SBX_FLAVOR || ''
 let flavorExplicit = flavorFlagIdx !== -1 || !!process.env.SBX_FLAVOR
@@ -233,6 +233,100 @@ async function cmdOff() {
   console.log(`[${flavor}] sandbox killed: ${sbx.sandboxId}`)
 }
 
+// ---- Supercharge daemon control (cloud-infra contract, port 8790) --------
+async function scRun(sbxId, script) {
+  const sbx = await Sandbox.connect(sbxId)
+  const r = await sbx.commands.run(script, { user: 'root' })
+  return (r.stdout ?? '') + (r.stderr ?? '')
+}
+
+async function scFindDaemon() {
+  const sbx = await findSbx()
+  if (!sbx) throw new Error(`no ${flavor} sandbox — run: sbx ${flavor} on`)
+  return sbx
+}
+
+async function cmdScStart() {
+  const sbx = await scFindDaemon()
+  await ensureOn()
+  const out = await scRun(sbx.sandboxId, '/opt/vectra/start-supercharge-daemon.sh')
+  console.log(out.trim() || `daemon start signal sent (check: sbx ${flavor} sc-status)`)
+}
+
+async function cmdScStop() {
+  const sbx = await scFindDaemon()
+  const out = await scRun(sbx.sandboxId,
+    'if [ -f /tmp/supercharge-daemon.pid ]; then kill $(cat /tmp/supercharge-daemon.pid) 2>/dev/null && echo stopped; else echo "not running"; fi')
+  console.log(out.trim())
+}
+
+async function cmdScStatus() {
+  const sbx = await scFindDaemon()
+  const out = await scRun(sbx.sandboxId,
+    'curl -fsS -m 3 http://127.0.0.1:8790/health 2>/dev/null && echo " :8790 healthy" || echo "daemon not responding on :8790"; [ -f /tmp/supercharge-daemon.pid ] && echo "pid: $(cat /tmp/supercharge-daemon.pid)"')
+  console.log(out.trim())
+}
+
+async function cmdScLogs() {
+  const sbx = await scFindDaemon()
+  const out = await scRun(sbx.sandboxId, 'tail -n 40 /tmp/supercharge-daemon.log 2>/dev/null || echo "no log yet"')
+  console.log(out)
+}
+
+async function cmdScInstall() {
+  const found = await scFindDaemon()
+  await ensureOn()
+  console.log(`installing Supercharge CLI + daemon into ${flavor} sandbox ${found.sandboxId}...`)
+  const VER = '1.4.73'
+  const REL = `https://github.com/supercharge-cli/supercharge-releases/releases/download/v${VER}`
+  const cmds = [
+    `curl -fsSL --retry 5 -o /usr/local/bin/supercharge ${REL}/supercharge-linux-x86_64`,
+    `curl -fsSL --retry 5 -o /usr/local/bin/supercharge-superagent-server ${REL}/superagent-server-linux-x86_64`,
+    'chmod 755 /usr/local/bin/supercharge /usr/local/bin/supercharge-superagent-server',
+    'ln -sfn /usr/local/bin/supercharge /usr/local/bin/sc',
+    'mkdir -p /opt/vectra /home/user/workspace/.superagent-media /home/user/.superagent',
+  ]
+  // Launcher (same as template-supercharge.mjs)
+  const launcher = [
+    '#!/bin/bash', 'set -u',
+    'mkdir -p /home/user/workspace /home/user/.superagent /home/user/workspace/.superagent-media',
+    'set -a',
+    '[ -f /home/user/.superagent/daemon.env ] && . /home/user/.superagent/daemon.env',
+    '[ -f /home/user/.superagent/gateway.env ] && . /home/user/.superagent/gateway.env',
+    'set +a',
+    'export SUPERAGENT_BIND="${SUPERAGENT_BIND:-0.0.0.0:8790}"',
+    'export SUPERAGENT_AGENT_BINARY="${SUPERAGENT_AGENT_BINARY:-/usr/local/bin/supercharge}"',
+    'export SUPERAGENT_DAEMON_WORKDIR="${SUPERAGENT_DAEMON_WORKDIR:-/home/user/workspace}"',
+    'export SUPERAGENT_SHARE_WORKSPACE_ROOT="${SUPERAGENT_SHARE_WORKSPACE_ROOT:-/home/user/workspace}"',
+    'export SUPERAGENT_MEDIA_ROOT="${SUPERAGENT_MEDIA_ROOT:-/home/user/workspace/.superagent-media}"',
+    'export SUPERAGENT_BROWSER_CONTROL_ENABLED="${SUPERAGENT_BROWSER_CONTROL_ENABLED:-true}"',
+    'export SUPERAGENT_WAKE_PORT="${SUPERAGENT_WAKE_PORT:-8788}"',
+    'export SUPERAGENT_DAEMON_COMMAND="${SUPERAGENT_DAEMON_COMMAND:-/usr/local/bin/supercharge-superagent-server}"',
+    'PIDFILE=/tmp/supercharge-daemon.pid',
+    'LOGFILE=/tmp/supercharge-daemon.log',
+    'if [ -f "$PIDFILE" ]; then',
+    '  old=$(cat "$PIDFILE" || true)',
+    '  if [ -n "${old:-}" ] && kill -0 "$old" 2>/dev/null; then kill "$old" 2>/dev/null || true; sleep 0.5; fi',
+    'fi',
+    'cd /home/user/workspace',
+    'nohup $SUPERAGENT_DAEMON_COMMAND >>"$LOGFILE" 2>&1 &',
+    'echo $! >"$PIDFILE"',
+    'for i in $(seq 1 30); do',
+    '  if curl -fsS http://127.0.0.1:8790/health >/dev/null 2>&1; then echo "daemon healthy on :8790"; exit 0; fi',
+    '  sleep 1',
+    'done',
+    'echo "daemon did not become healthy on :8790" >&2; tail -5 "$LOGFILE" >&2; exit 1',
+  ]
+  const b64 = Buffer.from(launcher.join('\n')).toString('base64')
+  cmds.push(`echo ${b64} | base64 -d > /opt/vectra/start-supercharge-daemon.sh && chmod 755 /opt/vectra/start-supercharge-daemon.sh`)
+  const sbx = await Sandbox.connect(found.sandboxId)
+  for (const c of cmds) {
+    await sbx.commands.run(c, { user: 'root' })
+  }
+  console.log('installed: supercharge, sc, supercharge-superagent-server')
+  console.log(`start it:  sbx ${flavor} sc-start`)
+}
+
 async function cmdList() {
   console.log('flavors:')
   // All sbx-managed sandboxes (any flavor), grouped by flavor.
@@ -296,6 +390,11 @@ commands:
   off       kill the sandbox (state is gone)
   list      show all flavors and which have sandboxes
   watch     keep-alive loop (runs automatically after 'on'; covers every flavor)
+  sc-install  install Supercharge CLI + daemon into the sandbox
+  sc-start    start the Supercharge daemon (port 8790)
+  sc-stop     stop the daemon
+  sc-status   daemon health (:8790) + pid
+  sc-logs     last 40 daemon log lines
   help      this text
 
 examples:
@@ -308,6 +407,8 @@ examples:
 const commands = {
   on: cmdOn, ssh: cmdSsh, pause: cmdPause, resume: cmdResume,
   status: cmdStatus, off: cmdOff, watch: cmdWatch, list: cmdList,
+  'sc-install': cmdScInstall, 'sc-start': cmdScStart, 'sc-stop': cmdScStop,
+  'sc-status': cmdScStatus, 'sc-logs': cmdScLogs,
   help: usage, '--help': usage, '-h': usage, '-help': usage, h: usage,
 }
 if (!commands[cmd]) {
