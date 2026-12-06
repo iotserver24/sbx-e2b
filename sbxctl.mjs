@@ -16,7 +16,8 @@
 // State file: .sbx-state-<flavor>.json (sandbox id, template, timestamps).
 import { Sandbox } from 'e2b'
 import { readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs'
-import { execSync } from 'node:child_process'
+import { execSync, spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
 const FLAVORS = {
   ubuntu: 'sbx-ssh-15c16g',
@@ -52,8 +53,16 @@ const sshSessionCount = () => {
     const out = execSync("find /tmp -maxdepth 2 -name 'sbx-ssh-*.sock' 2>/dev/null || true", { encoding: 'utf8' })
     let n = 0
     for (const f of out.trim().split('\n').filter(Boolean)) {
-      // A socket file only exists while the master connection is alive.
-      try { execSync(`test -S ${f}`); n++ } catch {}
+      if (!existsSync(f)) continue
+      // A socket file only exists while the master connection is alive — but
+      // ControlPersist keeps it for 15m after the last interactive command.
+      // Treat the session as active only if the master was used recently
+      // (mtime < 15 min), so closing your laptop / killing the terminal
+      // doesn't hold the sandbox open forever.
+      try {
+        const age = Date.now() - execSync(`stat -c %Y ${f}`, { encoding: 'utf8' }).trim() * 1000
+        if (age < 15 * 60 * 1000) n++
+      } catch {}
     }
     return n
   } catch { return 0 }
@@ -121,6 +130,7 @@ async function cmdOn() {
   const st = readState() ?? {}
   writeState({ ...st, sandboxId: sbx.sandboxId, template: TEMPLATE })
   await installSshKey(sbx.sandboxId)
+  ensureWatcher() // keep-alive starts automatically; no manual `watch` needed
   console.log(`[${flavor}] sandbox on: ${sbx.sandboxId}`)
   console.log(`  ssh:      sbx --flavor ${flavor} ssh   (or: ${sshCmd(sbx.sandboxId)})`)
 }
@@ -188,6 +198,24 @@ async function cmdList() {
 // stop extending — the TTL set by ensureOn then runs out and e2b's native
 // onTimeout:'pause' pauses the sandbox ~15 min after the last activity.
 // With --all it watches every flavor that has a running sandbox.
+const WATCH_PID_FILE = '/tmp/sbx-watch.pid'
+
+// Spawn a detached watcher so `on`/`ssh` are self-protecting — the user never
+// has to remember to start one. Only one watcher (pidfile-guarded).
+export function ensureWatcher() {
+  try {
+    const pid = parseInt(readFileSync(WATCH_PID_FILE, 'utf8').trim(), 10)
+    process.kill(pid, 0) // throws if not running
+    return // already watching
+  } catch { /* no watcher yet */ }
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'watch', '--all'], {
+    stdio: 'ignore',
+    detached: true,
+  })
+  child.unref()
+  writeFileSync(WATCH_PID_FILE, String(child.pid))
+}
+
 async function cmdWatch() {
   const flavors = argv.includes('--all') ? Object.keys(FLAVORS) : [flavor]
   console.log(`watch: extending TTL while SSH sessions are open (checking every ${WATCH_INTERVAL_S}s; flavors: ${flavors.join(', ')})`)
@@ -214,10 +242,41 @@ async function cmdWatch() {
 }
 
 const [cmd] = cmdArgs
-const commands = { on: cmdOn, ssh: cmdSsh, pause: cmdPause, resume: cmdResume, status: cmdStatus, off: cmdOff, watch: cmdWatch, list: cmdList }
+const usage = () => {
+  console.log(`sbx — e2b sandbox with SSH + 15-min inactivity auto-pause
+
+usage:
+  sbx [--flavor ubuntu|fedora|arch] <command>
+
+commands:
+  on        turn the sandbox on (or resume it if paused); auto-starts the keep-alive watcher
+  ssh       log in as root
+  pause     pause now (full memory snapshot; state survives)
+  resume    same as on
+  status    state, resources, minutes to auto-pause
+  off       kill the sandbox (state is gone)
+  list      show all flavors and which have sandboxes
+  watch     keep-alive loop (runs automatically after 'on'; --all covers every flavor)
+  help      this text
+
+examples:
+  sbx on                    # Ubuntu sandbox
+  sbx --flavor arch ssh     # SSH into the Arch sandbox
+  sbx --flavor fedora off   # kill the Fedora sandbox`)
+  return 0
+}
+const commands = {
+  on: cmdOn, ssh: cmdSsh, pause: cmdPause, resume: cmdResume,
+  status: cmdStatus, off: cmdOff, watch: cmdWatch, list: cmdList,
+  help: usage, '--help': usage, '-h': usage, '-help': usage, h: usage,
+}
 if (!commands[cmd]) {
-  console.log(`usage: sbx [--flavor ${Object.keys(FLAVORS).join('|')}] <on|ssh|pause|resume|status|off|watch|list>`)
-  console.log('       sbx watch --all   # keep-alive for every running flavor')
+  usage()
   process.exit(1)
 }
-commands[cmd]().catch(e => { console.error('error:', e.message); process.exit(1) })
+try {
+  await commands[cmd]()
+} catch (e) {
+  console.error('error:', e.message)
+  process.exit(1)
+}
