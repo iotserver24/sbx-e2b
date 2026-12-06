@@ -5,7 +5,8 @@ import { Template, waitForPort } from 'e2b'
 
 export const template = Template()
   .fromUbuntuImage('25.04')
-  .aptInstall(['openssh-server'])
+  // libdbus-1-3: required by the Supercharge CLI binary; minimal image lacks it
+  .aptInstall(['openssh-server', 'libdbus-1-3'])
   .runCmd([
     // Password root login stays disabled; access is key-only.
     "mkdir -p /run/sshd && echo 'root:password' | chpasswd",
