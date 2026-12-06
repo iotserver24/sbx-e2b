@@ -18,13 +18,15 @@ const NAMES = { ubuntu: 'sbx-ssh-15c16g', fedora: 'sbx-ssh-fedora-15c16g', arch:
 const args = process.argv.slice(2)
 const pkgIdx = args.indexOf('--pkg')
 const extraPkgs = pkgIdx !== -1 ? args.splice(pkgIdx, 2)[1].split(',') : []
+const gui = args.includes('--gui')
+if (gui) args.splice(args.indexOf('--gui'), 1)
 const requested = args.length ? args : ['ubuntu', 'fedora', 'arch']
 
 for (const req of requested) {
   const [os, version] = req.split(':')
   const name = NAMES[os] ?? `sbx-ssh-${os}${version ? '-' + version : ''}-15c16g`
   console.log(`building ${os}${version ? ':' + version : ''} as '${name}' ...`)
-  const tpl = buildSshTemplate(os, extraPkgs, version)
+  const tpl = buildSshTemplate(os, extraPkgs, version, { gui })
   const info = await Template.build(tpl, name, {
     cpuCount: 16,
     memoryMB: 16384,

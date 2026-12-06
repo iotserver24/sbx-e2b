@@ -52,6 +52,7 @@ const FLAVORS = {
   ubuntu: 'sbx-ssh-15c16g',
   fedora: 'sbx-ssh-fedora-15c16g',
   arch: 'sbx-ssh-arch-15c16g',
+  'ubuntu-gui': 'biuvwq5wtci5h8vlss02',
 }
 const readCustomFlavors = () => {
   try { return JSON.parse(readFileSync(FLAVORS_FILE, 'utf8')) } catch { return {} }

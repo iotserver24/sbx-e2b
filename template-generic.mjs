@@ -124,24 +124,74 @@ const OS_IMAGE = {
 
 export const SUPPORTED_OS = Object.keys(OS_IMAGE)
 
+// GUI/desktop layer (Ubuntu/Debian only - mirrors cloud-infra e2b-agent-template):
+// Xvfb + XFCE + x11vnc + noVNC (port 6080) + CDP browser stream (port 9223).
+const GUI_PKGS = [
+  'xvfb', 'x11vnc', 'novnc', 'websockify', 'xauth', 'x11-utils', 'x11-xserver-utils',
+  'xfce4-session', 'xfwm4', 'xfdesktop4', 'xfce4-panel', 'xfce4-settings', 'xfce4-terminal', 'thunar',
+  'dbus-x11', 'xdotool', 'wmctrl', 'xclip', 'fonts-liberation', 'fonts-noto-core',
+  'libgtk-3-0t64', 'libnss3', 'libasound2t64', 'libgbm1',
+]
+const GUI_START = `#!/bin/bash
+# Desktop GUI: Xvfb :99 + XFCE + x11vnc :5900 + websockify noVNC :6080 + CDP :9223.
+set -u
+export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11 DISPLAY=:99
+runtime=/tmp/supercharge-browser
+mkdir -p "$runtime" /tmp/.X11-unix
+chmod 700 "$runtime"
+exec 9>"$runtime/start.lock"; flock -n 9 || exit 0
+touch "$runtime/Xauthority"; chmod 600 "$runtime/Xauthority"
+export XAUTHORITY="$runtime/Xauthority"
+xauth -f "$XAUTHORITY" add "$DISPLAY" . "$(mcookie)"
+start() { name="$1"; shift; nohup "$@" >>"$runtime/$name.log" 2>&1 & echo $! >"$runtime/$name.pid"; }
+if [ ! -e "/tmp/.X99-lock" ]; then
+  Xvfb :99 -screen 0 1280x800x24 -nolisten tcp &
+  echo $! > "$runtime/xvfb.pid"
+  sleep 1
+fi
+start xfce startxfce4
+sleep 2
+start vnc x11vnc -display :99 -rfbport 5900 -passwd password -forever -shared
+start novnc websockify --web /usr/share/novnc 6080 localhost:5900
+CHROME="$(command -v google-chrome || command -v chromium || command -v chromium-browser || true)"
+if [ -n "$CHROME" ]; then
+  start cdp "$CHROME" --headless=new --remote-debugging-port=9223 --remote-debugging-address=0.0.0.0 --no-sandbox --user-data-dir=/tmp/supercharge-browser/profile about:blank
+  sleep 1
+  curl -fsS http://127.0.0.1:9223/json/version >/dev/null 2>&1 && echo 'desktop ready: noVNC :6080, CDP :9223' || echo 'desktop started; CDP not answering'
+else
+  echo 'desktop ready: noVNC :6080 (no chromium found for CDP :9223 - apt install chromium)'
+fi
+exit 0
+`
+const GUI_CMDS = [
+  'mkdir -p /opt/supercharge-browser',
+  'cd /tmp && curl -fsSL -o chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && apt-get install -y -qq ./chrome.deb && rm chrome.deb',
+  `echo '${Buffer.from(GUI_START).toString('base64')}' | base64 -d > /opt/supercharge-browser/start-desktop.sh`,
+  'chmod 755 /opt/supercharge-browser/start-desktop.sh',
+]
+
 /**
  * Build a template definition for any supported OS.
  * @param {string} os        one of SUPPORTED_OS
  * @param {string[]} extraPkgs additional packages to preinstall
  * @param {string} [version] optional OS version tag (e.g. '24.04', '41', 'bookworm')
+ * @param {object} [opts]    { gui: boolean } - add the desktop GUI layer (Ubuntu/Debian)
  */
-export function buildSshTemplate(os, extraPkgs = [], version) {
+export function buildSshTemplate(os, extraPkgs = [], version, opts = {}) {
   const setup = OS_SETUP[os]
   if (!setup) {
     throw new Error(`unsupported OS '${os}' — supported: ${SUPPORTED_OS.join(', ')}`)
   }
-  const allPkgs = [...new Set([...(DEV_PKGS[os] ?? []), ...extraPkgs])]
+  const gui = !!opts.gui && ['ubuntu', 'debian'].includes(os)
+  const allPkgs = [...new Set([...(DEV_PKGS[os] ?? []), ...extraPkgs, ...(gui ? GUI_PKGS : [])])]
   let tpl = OS_IMAGE[os](version)
     .runCmd(setup(allPkgs.join(' ')), { user: 'root' })
+  if (gui) tpl = tpl.runCmd(GUI_CMDS, { user: 'root' })
   if (SC_CAPABLE.has(os)) tpl = tpl.runCmd(SUPERCHARGE_CMDS, { user: 'root' })
+  const desktop = gui ? '/opt/supercharge-browser/start-desktop.sh || true; ' : ''
   return tpl
     .setStartCmd(
-      (SC_CAPABLE.has(os) ? SC_AUTOSTART : '') +
+      desktop + (SC_CAPABLE.has(os) ? SC_AUTOSTART : '') +
         'sudo websocat -b --exit-on-eof ws-l:0.0.0.0:8081 tcp:127.0.0.1:22',
       waitForPort(8081),
     )
