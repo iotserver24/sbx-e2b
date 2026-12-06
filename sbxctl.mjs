@@ -20,6 +20,7 @@ import { Sandbox } from 'e2b'
 import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs'
 import { execSync, spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { dirname } from 'node:path'
 import { homedir, platform } from 'node:os'
 
 const MANAGED_TAG = 'sbx-managed-v1'  // marks sandboxes this CLI owns
@@ -39,7 +40,7 @@ const templateFor = (f) => FLAVORS[f] ?? `sbx-ssh-${f}-15c16g`
 
 // ---- parse args: flavor may be positional (sbx fedora ssh) or --flavor ----
 const argv = process.argv.slice(2)
-const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h', 'sc-install', 'sc-start', 'sc-stop', 'sc-status', 'sc-logs'])
+const COMMANDS = new Set(['on', 'ssh', 'pause', 'resume', 'status', 'off', 'list', 'watch', 'help', '--help', '-h', '-help', 'h', 'update', 'sc-install', 'sc-start', 'sc-stop', 'sc-status', 'sc-logs'])
 const flavorFlagIdx = argv.indexOf('--flavor')
 let flavor = process.env.SBX_FLAVOR || ''
 let flavorExplicit = flavorFlagIdx !== -1 || !!process.env.SBX_FLAVOR
@@ -233,6 +234,30 @@ async function cmdOff() {
   console.log(`[${flavor}] sandbox killed: ${sbx.sandboxId}`)
 }
 
+// ---- self-update: git pull the installed copy -----------------------------
+async function cmdUpdate() {
+  // Resolve the real location of this script through any symlinks.
+  let self = fileURLToPath(import.meta.url)
+  try {
+    const real = execSync(`readlink -f ${self}`, { encoding: 'utf8' }).trim()
+    if (real) self = real
+  } catch {}
+  const dir = dirname(self)
+  const isGitCheckout = existsSync(`${dir}/.git`)
+  if (!isGitCheckout) {
+    console.error('sbx was not installed from a git checkout — re-run the install script instead:')
+    console.error('  curl -fsSL https://raw.githubusercontent.com/iotserver24/sbx-e2b/main/install.sh | bash')
+    process.exit(1)
+  }
+  const before = execSync(`git -C "${dir}" rev-parse --short HEAD`, { encoding: 'utf8' }).trim()
+  execSync(`git -C "${dir}" fetch -q origin`, { stdio: 'inherit' })
+  execSync(`git -C "${dir}" reset -q --hard origin/main`, { stdio: 'inherit' })
+  execSync(`npm install --prefix "${dir}" --omit=dev --silent`, { stdio: 'inherit' })
+  const after = execSync(`git -C "${dir}" rev-parse --short HEAD`, { encoding: 'utf8' }).trim()
+  if (before === after) console.log(`sbx already up to date (${after})`)
+  else console.log(`sbx updated: ${before} -> ${after}`)
+}
+
 // ---- Supercharge daemon control (cloud-infra contract, port 8790) --------
 async function scRun(sbxId, script) {
   const sbx = await Sandbox.connect(sbxId)
@@ -395,6 +420,7 @@ commands:
   sc-stop     stop the daemon
   sc-status   daemon health (:8790) + pid
   sc-logs     last 40 daemon log lines
+  update      update sbx itself (git pull the installed copy)
   help      this text
 
 examples:
@@ -409,6 +435,7 @@ const commands = {
   status: cmdStatus, off: cmdOff, watch: cmdWatch, list: cmdList,
   'sc-install': cmdScInstall, 'sc-start': cmdScStart, 'sc-stop': cmdScStop,
   'sc-status': cmdScStatus, 'sc-logs': cmdScLogs,
+  update: cmdUpdate,
   help: usage, '--help': usage, '-h': usage, '-help': usage, h: usage,
 }
 if (!commands[cmd]) {
