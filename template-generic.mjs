@@ -1,15 +1,70 @@
 // Generic SSH sandbox template builder — works for any supported OS.
 // Pattern is always the same: install sshd + websocat, enable root login,
 // bridge public WebSocket port 8081 → in-sandbox sshd:22.
+// Every image also ships the Supercharge stack by default:
+//   /usr/local/bin/supercharge (+ sc)        the agent CLI
+//   /usr/local/bin/supercharge-superagent-server   the app daemon
+//   /opt/vectra/start-supercharge-daemon.sh  idempotent launcher (port 8790)
+//   /home/user/workspace + .superagent-media the workspace contract
 import { Template, waitForPort } from 'e2b'
 
 const WEBSOCAT_URL =
   'https://github.com/vi/websocat/releases/latest/download/websocat.x86_64-unknown-linux-musl'
+const SC_VERSION = '1.4.73'
+const SC_REL = `https://github.com/supercharge-cli/supercharge-releases/releases/download/v${SC_VERSION}`
+
+// Idempotent daemon launcher — same contract as cloud-infra/sandbox/e2b-supercharge-daemon.
+const LAUNCHER = `#!/bin/bash
+# Idempotent Supercharge daemon launcher (cloud-infra contract).
+set -u
+mkdir -p /home/user/workspace /home/user/.superagent /home/user/workspace/.superagent-media
+set -a
+[ -f /home/user/.superagent/daemon.env ] && . /home/user/.superagent/daemon.env
+[ -f /home/user/.superagent/gateway.env ] && . /home/user/.superagent/gateway.env
+set +a
+export SUPERAGENT_BIND="\${SUPERAGENT_BIND:-0.0.0.0:8790}"
+export SUPERAGENT_AGENT_BINARY="\${SUPERAGENT_AGENT_BINARY:-/usr/local/bin/supercharge}"
+export SUPERAGENT_DAEMON_WORKDIR="\${SUPERAGENT_DAEMON_WORKDIR:-/home/user/workspace}"
+export SUPERAGENT_SHARE_WORKSPACE_ROOT="\${SUPERAGENT_SHARE_WORKSPACE_ROOT:-/home/user/workspace}"
+export SUPERAGENT_MEDIA_ROOT="\${SUPERAGENT_MEDIA_ROOT:-/home/user/workspace/.superagent-media}"
+export SUPERAGENT_BROWSER_CONTROL_ENABLED="\${SUPERAGENT_BROWSER_CONTROL_ENABLED:-true}"
+export SUPERAGENT_WAKE_PORT="\${SUPERAGENT_WAKE_PORT:-8788}"
+export SUPERAGENT_DAEMON_COMMAND="\${SUPERAGENT_DAEMON_COMMAND:-/usr/local/bin/supercharge-superagent-server}"
+PIDFILE=/tmp/supercharge-daemon.pid
+LOGFILE=/tmp/supercharge-daemon.log
+if [ -f "$PIDFILE" ]; then
+  old=$(cat "$PIDFILE" || true)
+  if [ -n "\${old:-}" ] && kill -0 "$old" 2>/dev/null; then kill "$old" 2>/dev/null || true; sleep 0.5; fi
+fi
+cd /home/user/workspace
+nohup $SUPERAGENT_DAEMON_COMMAND >>"$LOGFILE" 2>&1 &
+echo $! >"$PIDFILE"
+for i in $(seq 1 30); do
+  if curl -fsS http://127.0.0.1:8790/health >/dev/null 2>&1; then echo "daemon healthy on :8790"; exit 0; fi
+  sleep 1
+done
+echo "daemon did not become healthy on :8790" >&2; tail -5 "$LOGFILE" >&2; exit 1
+`
+
+// Supercharge layer, appended to every OS setup.
+const SUPERCHARGE_CMDS = [
+  `curl -fsSL --retry 5 -o /usr/local/bin/supercharge ${SC_REL}/supercharge-linux-x86_64`,
+  `curl -fsSL --retry 5 -o /usr/local/bin/supercharge-superagent-server ${SC_REL}/superagent-server-linux-x86_64`,
+  'chmod 755 /usr/local/bin/supercharge /usr/local/bin/supercharge-superagent-server',
+  'ln -sfn /usr/local/bin/supercharge /usr/local/bin/sc',
+  'mkdir -p /opt/vectra /home/user/workspace/.superagent-media /home/user/.superagent',
+  `echo '${Buffer.from(LAUNCHER).toString('base64')}' | base64 -d > /opt/vectra/start-supercharge-daemon.sh`,
+  'chmod 755 /opt/vectra/start-supercharge-daemon.sh',
+  '/usr/local/bin/supercharge --version',
+]
+
+// Auto-start the daemon on sandbox boot (safe after resume: launcher kills the old pid).
+const SC_AUTOSTART = '/opt/vectra/start-supercharge-daemon.sh || true; '
 
 // Per-OS setup: how to install packages, where sshd config lives.
 const OS_SETUP = {
   ubuntu: (pkgs) => [
-    `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server curl ${pkgs}`,
+    `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server curl libdbus-1-3 ${pkgs}`,
     "mkdir -p /run/sshd && echo 'root:password' | chpasswd",
     "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config",
     "sed -i 's/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config",
@@ -17,7 +72,7 @@ const OS_SETUP = {
   ],
   debian: (pkgs) => OS_SETUP.ubuntu(pkgs),
   fedora: (pkgs) => [
-    `dnf install -y -q openssh-server curl ${pkgs} && dnf clean all`,
+    `dnf install -y -q openssh-server curl dbus-libs ${pkgs} && dnf clean all`,
     "mkdir -p /run/sshd && echo 'root:password' | chpasswd",
     "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config",
     "sed -i 's/^#\\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config",
@@ -34,9 +89,12 @@ const OS_SETUP = {
     `apk add --no-cache openssh curl bash ${pkgs} && curl -fsSL -o /usr/local/bin/websocat ${WEBSOCAT_URL} && chmod a+x /usr/local/bin/websocat`,
     "echo 'root:password' | chpasswd",
     "sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config",
-    "echo 'root:<password from above>' >/dev/null",
   ],
 }
+
+// Alpine is musl-based; the glibc Supercharge binaries can't run there, so the
+// Supercharge layer is only applied to glibc distros.
+const SC_CAPABLE = new Set(['ubuntu', 'debian', 'fedora', 'arch'])
 
 // Map flavor name → e2b base image constructor.
 const OS_IMAGE = {
@@ -60,7 +118,13 @@ export function buildSshTemplate(os, extraPkgs = [], version) {
   if (!setup) {
     throw new Error(`unsupported OS '${os}' — supported: ${SUPPORTED_OS.join(', ')}`)
   }
-  return OS_IMAGE[os](version)
+  let tpl = OS_IMAGE[os](version)
     .runCmd(setup(extraPkgs.join(' ')), { user: 'root' })
-    .setStartCmd('sudo websocat -b --exit-on-eof ws-l:0.0.0.0:8081 tcp:127.0.0.1:22', waitForPort(8081))
+  if (SC_CAPABLE.has(os)) tpl = tpl.runCmd(SUPERCHARGE_CMDS, { user: 'root' })
+  return tpl
+    .setStartCmd(
+      (SC_CAPABLE.has(os) ? SC_AUTOSTART : '') +
+        'sudo websocat -b --exit-on-eof ws-l:0.0.0.0:8081 tcp:127.0.0.1:22',
+      waitForPort(8081),
+    )
 }
