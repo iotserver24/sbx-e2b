@@ -126,11 +126,16 @@ export const SUPPORTED_OS = Object.keys(OS_IMAGE)
 
 // GUI/desktop layer (Ubuntu/Debian only - mirrors cloud-infra e2b-agent-template):
 // Xvfb + XFCE + x11vnc + noVNC (port 6080) + CDP browser stream (port 9223).
-const GUI_PKGS = [
+const GUI_PKGS_UBUNTU = [
   'xvfb', 'x11vnc', 'novnc', 'websockify', 'xauth', 'x11-utils', 'x11-xserver-utils',
   'xfce4-session', 'xfwm4', 'xfdesktop4', 'xfce4-panel', 'xfce4-settings', 'xfce4-terminal', 'thunar',
   'dbus-x11', 'xdotool', 'wmctrl', 'xclip', 'fonts-liberation', 'fonts-noto-core',
   'libgtk-3-0t64', 'libnss3', 'libasound2t64', 'libgbm1',
+]
+const GUI_PKGS_FEDORA = [
+  'xorg-x11-server-Xorg', 'x11vnc', 'novnc', 'python3-websockify', 'xorg-x11-xauth',
+  '@xfce-desktop-environment', 'dbus-x11', 'xdotool', 'wmctrl', 'xclip',
+  'liberation-fonts', 'google-noto-sans-fonts', 'gtk3', 'nss', 'alsa-lib', 'mesa-libgbm',
 ]
 const GUI_START = `#!/bin/bash
 # Desktop GUI: Xvfb :99 + XFCE + x11vnc :5900 + websockify noVNC :6080 + CDP :9223.
@@ -165,7 +170,8 @@ exit 0
 `
 const GUI_CMDS = [
   'mkdir -p /opt/supercharge-browser',
-  'cd /tmp && curl -fsSL -o chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && apt-get install -y -qq ./chrome.deb && rm chrome.deb',
+  // Chrome: apt (.deb) on ubuntu/debian, dnf (.rpm) on fedora
+  'bash -lc "if command -v apt-get >/dev/null; then cd /tmp && curl -fsSL -o chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb && apt-get install -y -qq ./chrome.deb && rm chrome.deb; else curl -fsSL -o /tmp/chrome.rpm https://dl.google.com/linux/direct/google-chrome-stable_current_x86_64.rpm && dnf install -y -q /tmp/chrome.rpm && rm /tmp/chrome.rpm; fi"',
   `echo '${Buffer.from(GUI_START).toString('base64')}' | base64 -d > /opt/supercharge-browser/start-desktop.sh`,
   'chmod 755 /opt/supercharge-browser/start-desktop.sh',
 ]
@@ -182,8 +188,9 @@ export function buildSshTemplate(os, extraPkgs = [], version, opts = {}) {
   if (!setup) {
     throw new Error(`unsupported OS '${os}' — supported: ${SUPPORTED_OS.join(', ')}`)
   }
-  const gui = !!opts.gui && ['ubuntu', 'debian'].includes(os)
-  const allPkgs = [...new Set([...(DEV_PKGS[os] ?? []), ...extraPkgs, ...(gui ? GUI_PKGS : [])])]
+  const gui = !!opts.gui && ['ubuntu', 'debian', 'fedora'].includes(os)
+  const guiPkgs = os === 'fedora' ? GUI_PKGS_FEDORA : GUI_PKGS_UBUNTU
+  const allPkgs = [...new Set([...(DEV_PKGS[os] ?? []), ...extraPkgs, ...(gui ? guiPkgs : [])])]
   let tpl = OS_IMAGE[os](version)
     .runCmd(setup(allPkgs.join(' ')), { user: 'root' })
   if (gui) tpl = tpl.runCmd(GUI_CMDS, { user: 'root' })
