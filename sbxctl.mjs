@@ -258,21 +258,22 @@ async function cmdOff() {
 
 // ---- account: save/clear the e2b API key (~/.sbx/credentials) -------------
 async function cmdLogin() {
-  // Usage: sbx login            (prompts, input hidden)
-  //        sbx login e2b_...    (inline)
-  let key = cmdArgs[1]
-  if (!key) {
-    const rl = (await import('node:readline/promises')).default
-    const rl2 = rl.createInterface({ input: process.stdin, output: process.stderr, terminal: true })
-    // Hide input while typing.
-    const stdin = process.stdin
-    const wasRaw = stdin.isRaw
-    if (stdin.isTTY) stdin.setRawMode(true)
-    key = await rl2.question('Paste your e2b API key (hidden): ', { terminal: true })
-    if (stdin.isTTY) stdin.setRawMode(wasRaw)
-    rl2.close()
-    console.error('')
-  }
+  // Usage: sbx login — interactive wizard:
+  //   1. asks for the API key (input hidden)
+  //   2. validates it against e2b
+  //   3. saves it to ~/.sbx/credentials
+  const rl = (await import('node:readline/promises')).default
+  const rl2 = rl.createInterface({ input: process.stdin, output: process.stderr, terminal: true })
+  console.error('sbx login — connect your e2b account')
+  console.error('Get a key at https://console.e2b.dev (Settings → API Keys).\n')
+  // Hide input while typing.
+  const stdin = process.stdin
+  const wasRaw = stdin.isRaw
+  if (stdin.isTTY) stdin.setRawMode(true)
+  let key = await rl2.question('Paste your e2b API key (hidden): ')
+  if (stdin.isTTY) stdin.setRawMode(wasRaw)
+  rl2.close()
+  console.error('')
   key = (key ?? '').trim()
   if (!/^e2b_[A-Za-z0-9_-]+$/.test(key)) {
     console.error("that doesn't look like an e2b API key (expected format: e2b_...)")
