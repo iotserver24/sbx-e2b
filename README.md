@@ -21,6 +21,8 @@ curl -fsSL https://raw.githubusercontent.com/iotserver24/sbx-e2b/main/install.sh
 
 Also install `websocat` (the SSH transport): `cargo install websocat`, `brew install websocat`, or the [static binary](https://github.com/vi/websocat/releases).
 
+Distro-specific commands for Fedora and Arch are in [docs/use-from-any-machine.md](docs/use-from-any-machine.md#install-the-cli).
+
 ### Windows (PowerShell)
 
 ```powershell

@@ -14,52 +14,64 @@ A sandbox is identified by E2B cloud metadata (`managed=sbx-managed-v1` plus the
 
 The local SSH public key is appended to the sandbox's `/root/.ssh/authorized_keys` by `sbx on` and `sbx ssh`, so every machine gets its own key installed automatically.
 
-## Install
+## Install the CLI
 
-### Fedora — rpm
+The CLI needs Node.js 18+, git, and npm. SSH access additionally needs `openssh` and `websocat`.
+
+`install.sh` clones the project to `~/.local/share/sbx-e2b`, installs production dependencies, and writes `~/.local/bin/sbx`.
+
+### Fedora
 
 ```bash
-sudo dnf install https://github.com/iotserver24/sbx-e2b/releases/download/v1.6.0/sbx-desktop-1.6.0-x86_64.rpm
-sbx-desktop
+sudo dnf install -y nodejs npm git openssh-clients
 ```
 
-Installs under `/opt/sbx Desktop` and puts `sbx-desktop` on `PATH`. Remove with `sudo dnf remove sbx-desktop`.
-
-### Arch — AppImage (no root)
+Fedora does not package `websocat`; install the static binary (or use `cargo install websocat`):
 
 ```bash
 mkdir -p ~/.local/bin
-curl -fL -o ~/.local/bin/sbx-desktop \
-  https://github.com/iotserver24/sbx-e2b/releases/download/v1.6.0/sbx-desktop-1.6.0-x86_64.AppImage
-chmod +x ~/.local/bin/sbx-desktop
-~/.local/bin/sbx-desktop
+curl -fsSL -o ~/.local/bin/websocat \
+  https://github.com/vi/websocat/releases/download/v1.14.2/websocat.x86_64-unknown-linux-musl
+chmod +x ~/.local/bin/websocat
 ```
 
-If it will not start, install FUSE 2 (`sudo pacman -S fuse2`) or run it with `~/.local/bin/sbx-desktop --appimage-extract-and-run`.
-
-### Debian / Ubuntu — deb
-
-```bash
-curl -fLO https://github.com/iotserver24/sbx-e2b/releases/download/v1.6.0/sbx-desktop-1.6.0-amd64.deb
-sudo apt install ./sbx-desktop-1.6.0-amd64.deb
-```
-
-### CLI only (recommended for a headless agent machine)
-
-The GUI is optional. The CLI needs Node.js 18+ and git:
+Then install the CLI:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/iotserver24/sbx-e2b/main/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"   # add to ~/.bashrc or ~/.zshrc
+sbx --help
 ```
 
-It clones the project to `~/.local/share/sbx-e2b` and writes `~/.local/bin/sbx`. If `~/.local/bin` is not on `PATH`, add it to your shell rc. From a checkout, `npm ci && ./sbx help` works without installing.
-
-SSH sessions also need `websocat`:
+### Arch
 
 ```bash
-sudo dnf install websocat      # Fedora
-sudo pacman -S websocat        # Arch
+sudo pacman -S --needed nodejs npm git openssh websocat
+curl -fsSL https://raw.githubusercontent.com/iotserver24/sbx-e2b/main/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"   # add to ~/.bashrc or ~/.zshrc
+sbx --help
 ```
+
+### Debian / Ubuntu
+
+```bash
+sudo apt install nodejs npm git openssh-client
+# websocat: cargo install websocat, or the static binary as above
+curl -fsSL https://raw.githubusercontent.com/iotserver24/sbx-e2b/main/install.sh | bash
+```
+
+### From a checkout
+
+```bash
+git clone https://github.com/iotserver24/sbx-e2b.git
+cd sbx-e2b
+npm ci
+./sbx help
+```
+
+### Desktop app (optional)
+
+The GUI bundles the same CLI and is not needed for the rest of this guide. Fedora: `sudo dnf install <rpm URL>`; Arch: download the AppImage and mark it executable (`fuse2` from `pacman` if it will not start). Both assets are on the [v1.6.0 release](https://github.com/iotserver24/sbx-e2b/releases/tag/v1.6.0).
 
 ## Sign in with the same key
 
