@@ -18,50 +18,22 @@
 // Flavors: --flavor ubuntu | fedora | arch  (default: ubuntu)
 import { Sandbox } from 'e2b'
 import { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync } from 'node:fs'
-import { execSync, spawn } from 'node:child_process'
+import { execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname } from 'node:path'
-import { homedir, platform, tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
+import { CREDS_FILE, FLAVORS, FLAVORS_FILE, MANAGED_TAG, TIMEOUT_MS, readCredential, readCustomFlavors, templateFor, validSandboxId } from './sbx-config.mjs'
 
-const MANAGED_TAG = 'sbx-managed-v1'  // marks sandboxes this CLI owns
-const CREDS_FILE = `${homedir()}/.sbx/credentials`
-const FLAVORS_FILE = `${homedir()}/.sbx/flavors.json`
-
-// API key resolution: E2B_API_KEY env var wins; otherwise the saved key
-// (`sbx login`) is loaded. The e2b SDK only reads the env var, so we inject it.
-function resolveApiKey() {
-  if (process.env.E2B_API_KEY) return process.env.E2B_API_KEY
-  try {
-    const saved = readFileSync(CREDS_FILE, 'utf8').trim()
-    if (saved) {
-      process.env.E2B_API_KEY = saved
-      return saved
-    }
-  } catch { /* no saved key */ }
-  return null
-}
-resolveApiKey()
-const TIMEOUT_MS = 15 * 60 * 1000          // auto-pause after 15 min of no activity
+const { key: apiKey } = readCredential()
+if (apiKey) process.env.E2B_API_KEY = apiKey
 const MAX_TTL_MS = 24 * 60 * 60 * 1000     // e2b Pro cap for a continuous run
 const WATCH_INTERVAL_S = 60                // keep-alive tick
 const WATCH_PID_FILE = `${tmpdir()}/sbx-watch.pid`
 
-// Baked-in flavors (template name mapping). Any other OS works via --os <name>
-// with template `sbx-ssh-<os>-15c16g` — build it with: node build-all.mjs <os>
-const FLAVORS = {
-  ubuntu: 'sbx-ssh-15c16g',
-  fedora: 'sbx-ssh-fedora-15c16g',
-  arch: 'sbx-ssh-arch-15c16g',
-  'ubuntu-gui': 'biuvwq5wtci5h8vlss02',
-}
-const readCustomFlavors = () => {
-  try { return JSON.parse(readFileSync(FLAVORS_FILE, 'utf8')) } catch { return {} }
-}
 const saveCustomFlavors = (m) => {
   mkdirSync(dirname(FLAVORS_FILE), { recursive: true })
   writeFileSync(FLAVORS_FILE, JSON.stringify(m, null, 2))
 }
-const templateFor = (f) => FLAVORS[f] ?? readCustomFlavors()[f]?.template ?? `sbx-ssh-${f}-15c16g`
 
 // ---- parse args: flavor may be positional (sbx fedora ssh) or --flavor ----
 const argv = process.argv.slice(2)
@@ -93,7 +65,7 @@ const SSH_KEY = `${KEY_DIR}/id_ed25519`
 function ensureKeypair() {
   if (existsSync(SSH_KEY)) return
   mkdirSync(KEY_DIR, { recursive: true })
-  execSync(`ssh-keygen -t ed25519 -N "" -f ${SSH_KEY} -C "sbx" -q`)
+  execFileSync('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', SSH_KEY, '-C', 'sbx', '-q'])
 }
 
 const readState = () => null // legacy: state now lives in e2b metadata
@@ -127,12 +99,14 @@ const sshSessionCount = () => {
 
 // Install the local public key so SSH is key-based (password prompts don't
 // work in non-interactive SSH).
+const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`
+
 async function installSshKey(sandboxId) {
   ensureKeypair()
-  const pub = readFileSync(SSH_KEY + '.pub', 'utf8').trim()
+  const pub = shellQuote(readFileSync(SSH_KEY + '.pub', 'utf8').trim())
   const sbx = await Sandbox.connect(sandboxId)
   await sbx.commands.run(
-    `mkdir -p /root/.ssh && chmod 700 /root/.ssh && grep -qF '${pub}' /root/.ssh/authorized_keys 2>/dev/null || echo '${pub}' >> /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys`,
+    `install -d -m 700 /root/.ssh && touch /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && (grep -Fxq -- ${pub} /root/.ssh/authorized_keys || printf '%s\\n' ${pub} >> /root/.ssh/authorized_keys)`,
     { user: 'root' },
   )
   await sbx.commands.run("sed -i 's/^#\\?PermitRootLogin.*/PermitRootLogin yes/; s/^#\\?PubkeyAuthentication.*/PubkeyAuthentication yes/' /etc/ssh/sshd_config && pgrep -x sshd >/dev/null && kill -HUP $(pgrep -x sshd) || /usr/sbin/sshd", { user: 'root' })
@@ -188,18 +162,26 @@ async function ensureOn() {
   })
 }
 
-function sshCmd(sandboxId) {
-  const knownHosts = platform() === 'win32' ? 'NUL' : '/dev/null'
+function sshArgs(sandboxId) {
+  if (!validSandboxId(sandboxId)) throw new Error('invalid sandbox ID')
   const proxy = `websocat --binary -B 65536 - wss://8081-${sandboxId}.e2b.app`
   return [
-    'ssh',
-    `-i ${SSH_KEY}`,
-    '-o StrictHostKeyChecking=no',
-    `-o UserKnownHostsFile=${knownHosts}`,
-    `-o ControlMaster=auto -o ControlPath=${tmpdir()}/sbx-ssh-%C.sock -o ControlPersist=15m`,
-    `-o ProxyCommand="${proxy}"`,
-    'root@' + sandboxId,
-  ].join(' ')
+    '-i', SSH_KEY,
+    '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ControlMaster=auto', '-o', `ControlPath=${tmpdir()}/sbx-ssh-%C.sock`, '-o', 'ControlPersist=15m',
+    '-o', `ProxyCommand=${proxy}`, `root@${sandboxId}`,
+  ]
+}
+
+const sshCmd = (sandboxId) => ['ssh', ...sshArgs(sandboxId).map(shellQuote)].join(' ')
+
+async function runningSandboxById(id) {
+  if (!validSandboxId(id)) throw new Error('invalid sandbox ID')
+  const sbx = await Sandbox.getInfo(id)
+  const attached = readCustomFlavors()[flavor]?.sandboxId
+  const matches = attached ? attached === id : sbx.metadata?.managed === MANAGED_TAG && sbx.metadata?.flavor === flavor
+  if (!matches || sbx.state !== 'running') throw new Error('sandbox changed or is not running; refresh and try again')
+  return sbx
 }
 
 // Spawn a detached watcher so `on`/`ssh` are self-protecting — the user never
@@ -241,11 +223,11 @@ async function cmdSsh() {
       }
     } catch { /* listing failure → skip the hint */ }
   }
-  const sbx = await ensureOn()
+  const sbx = cmdArgs[1] === '--sandbox-id' ? await runningSandboxById(cmdArgs[2]) : await ensureOn()
   await installSshKey(sbx.sandboxId)
   ensureWatcher()
-  const { spawnSync } = await import('node:child_process')
-  const r = spawnSync(sshCmd(sbx.sandboxId), { stdio: 'inherit', shell: true })
+  const r = spawnSync('ssh', sshArgs(sbx.sandboxId), { stdio: 'inherit' })
+  if (r.error) throw r.error
   process.exit(r.status ?? 1)
 }
 

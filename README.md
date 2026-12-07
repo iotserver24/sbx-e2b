@@ -91,6 +91,51 @@ export E2B_API_KEY=e2b_...
 setx E2B_API_KEY "e2b_..."
 ```
 
+## Linux desktop app
+
+**sbx Desktop** shows your E2B sandboxes, their state and scheduled timeout, and their assigned CPU and memory. Start, pause, resume, or delete a sandbox, open an interactive SSH terminal inside the app, or open the browser desktop for Ubuntu Desktop. It uses the same account, template names, and linked flavors as the CLI. Delete requires confirmation and cannot be undone.
+
+From this checkout, with Node.js 22.12 or newer:
+
+```bash
+npm ci
+npm --prefix desktop ci
+npm --prefix desktop run build
+npm --prefix desktop start
+```
+
+Choose **Try demo** on the first screen (or start with `npm --prefix desktop start -- --demo`) to try the lifecycle controls without connecting to E2B. For a live account, set `E2B_API_KEY`, reuse a key saved by `sbx login`, or enter a key in **Settings**. OpenSSH and `websocat` are required for SSH. Settings reports whether the dependencies are installed.
+
+**SSH terminal:** **Open SSH** opens an interactive session inside the app. `F6` closes it, and `Ctrl+Shift+C` / `Ctrl+Shift+V` copy and paste. Closing the terminal ends the SSH session. The terminal uses `node-pty`; when npm finds no prebuilt binary it compiles one during install, which needs Python 3, `make`, and a C++ compiler.
+
+**Appearance:** choose System, Light, or Dark under **Settings → Appearance**, or use the sun/moon button in the top bar. The choice is remembered on this machine.
+
+To add **sbx Desktop** to your Linux application menu, run `npm --prefix desktop run install:launcher` after the build. The launcher is installed for the current user and references this checkout; reinstall it if you move the directory. To remove it, run `npm --prefix desktop run install:launcher -- --uninstall`.
+
+Run `npm --prefix desktop test` for service tests. On a graphical Linux session, run `npm --prefix desktop exec -- install-electron --no` once if you haven’t opened the app yet, then `npm --prefix desktop run test:ui` for interactive tests. The tests use demo data and a local E2B fixture; they do not create cloud sandboxes.
+
+### Install a release
+
+Prebuilt Linux packages are published on the [releases page](https://github.com/iotserver24/sbx-e2b/releases). The app bundles its own CLI and E2B SDK, so Node.js is not required to run it. OpenSSH and `websocat` are still required for SSH.
+
+**Fedora (rpm):**
+
+```bash
+sudo dnf install https://github.com/iotserver24/sbx-e2b/releases/download/v1.6.0/sbx-desktop-1.6.0-x86_64.rpm
+```
+
+**Fedora or Arch (AppImage):**
+
+```bash
+mkdir -p ~/.local/bin
+curl -fL -o ~/.local/bin/sbx-desktop \
+  https://github.com/iotserver24/sbx-e2b/releases/download/v1.6.0/sbx-desktop-1.6.0-x86_64.AppImage
+chmod +x ~/.local/bin/sbx-desktop
+~/.local/bin/sbx-desktop
+```
+
+On Arch, install `fuse2` if the AppImage cannot start: `sudo pacman -S fuse2`. Arch users can also run the AppImage from `~/.local/bin` or build a package from source with `npm --prefix desktop run pack:linux`. Debian and Ubuntu can use the `.deb` asset with `sudo apt install ./sbx-desktop-1.6.0-amd64.deb`.
+
 ## Usage
 
 ```bash

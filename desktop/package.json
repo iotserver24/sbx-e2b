@@ -1,0 +1,89 @@
+{
+  "name": "sbx-desktop",
+  "version": "1.6.0",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "esbuild renderer/app.js --bundle --format=esm --outfile=renderer/app.bundle.js",
+    "start": "electron .",
+    "install:launcher": "node install.mjs",
+    "test": "node --test test/service.test.mjs test/ssh-terminal.test.mjs",
+    "test:ui": "node --test test/window.test.mjs",
+    "pack:dir": "node scripts/dist.mjs && electron-builder --linux dir",
+    "pack:linux": "node scripts/dist.mjs && electron-builder --linux AppImage deb rpm"
+  },
+  "devDependencies": {
+    "@ui-sdk/core": "0.1.0-beta.23",
+    "@ui-sdk/web": "0.1.0-beta.23",
+    "electron": "45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.65.2"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "node-pty": "1.1.0"
+  },
+  "description": "Manage E2B Linux sandboxes from a desktop app",
+  "author": "iotserver24",
+  "license": "MIT",
+  "homepage": "https://github.com/iotserver24/sbx-e2b",
+  "build": {
+    "appId": "dev.sbx.desktop",
+    "productName": "sbx Desktop",
+    "copyright": "Copyright (c) 2026 sbx",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "build/main.cjs",
+      "package.json",
+      "node_modules/node-pty/**/*",
+      "node_modules/node-addon-api/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build/runtime",
+        "to": "runtime"
+      }
+    ],
+    "extraMetadata": {
+      "main": "build/main.cjs"
+    },
+    "asarUnpack": [
+      "node_modules/node-pty/**"
+    ],
+    "npmRebuild": false,
+    "appImage": {
+      "executableArgs": []
+    },
+    "deb": {
+      "afterInstall": "build/after-install.sh",
+      "afterRemove": "build/after-remove.sh"
+    },
+    "rpm": {
+      "afterInstall": "build/after-install.sh",
+      "afterRemove": "build/after-remove.sh"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb",
+        "rpm"
+      ],
+      "category": "Development",
+      "icon": "build/icon.png",
+      "executableName": "sbx-desktop",
+      "maintainer": "iotserver24 <147928812+iotserver24@users.noreply.github.com>",
+      "artifactName": "sbx-desktop-${version}-${arch}.${ext}",
+      "syncDesktopName": true
+    }
+  },
+  "desktopName": "sbx-desktop.desktop"
+}

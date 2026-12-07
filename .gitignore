@@ -5,3 +5,10 @@ keys/
 vela/
 build-vela.mjs
 template-vela.mjs
+/desktop/renderer/app.bundle.js
+/desktop/renderer/app.bundle.css
+/.impeccable/review/
+/desktop/dist
+/desktop/build/main.cjs
+/desktop/build/sbxctl.mjs
+/desktop/build/runtime
