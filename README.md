@@ -136,6 +136,8 @@ chmod +x ~/.local/bin/sbx-desktop
 
 On Arch, install `fuse2` if the AppImage cannot start: `sudo pacman -S fuse2`. Without FUSE at all, run it as `~/.local/bin/sbx-desktop --appimage-extract-and-run`. Arch users can also build a package from source with `npm --prefix desktop run pack:linux`. Debian and Ubuntu can use the `.deb` asset with `sudo apt install ./sbx-desktop-1.6.0-amd64.deb`.
 
+See [docs/use-from-any-machine.md](docs/use-from-any-machine.md) for reusing one E2B account across computers, running the CLI on a headless agent host, and calling the sandbox from scripts.
+
 ## Usage
 
 ```bash
